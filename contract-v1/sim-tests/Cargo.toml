@@ -1,0 +1,21 @@
+[package]
+name = "kavren-v1-sim-tests"
+version = "1.0.0"
+edition = "2021"
+publish = false
+
+# Runs the real compiled contracts in NEAR's own virtual machine (near-vm-runner), with
+# separate accounts, real receipts and callbacks, real storage and gas costs, and
+# failures injected at chosen steps. Needs only the two wasm files (see ../build.sh).
+# What it doesn't cover (access keys, real blocks) is in the CI sandbox tests.
+
+[workspace]
+
+[dependencies]
+near-vm-runner = "=0.38.0"
+near-parameters = "=0.38.0"
+near-primitives-core = "=0.38.0"
+serde_json = "1"
+
+[profile.dev]
+opt-level = 1

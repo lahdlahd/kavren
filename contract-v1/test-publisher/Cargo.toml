@@ -1,0 +1,14 @@
+[package]
+name = "test-publisher"
+version = "1.0.0"
+edition = "2021"
+publish = false
+
+# Test helper only: publishes the bytes it's given as a global contract, because
+# near-workspaces has no call for that yet. Never deployed to a public network.
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+near-sdk = "=5.30.0"

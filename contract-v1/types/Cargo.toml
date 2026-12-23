@@ -1,0 +1,10 @@
+[package]
+name = "kavren-v1-types"
+version = "1.0.0"
+edition = "2021"
+description = "Types shared by the KAVREN v1 hub and job contracts"
+license = "MIT"
+publish = false
+
+[dependencies]
+near-sdk = "=5.30.0"

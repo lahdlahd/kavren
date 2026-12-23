@@ -2,7 +2,7 @@ name: ci
 
 on:
   push:
-    branches: [main]
+    branches: [main, next]
   pull_request:
 
 permissions:
@@ -70,6 +70,31 @@ jobs:
           name: kavren-contract-wasm
           path: contract/target/near/
           retention-days: 14
+
+  contract-v1:
+    # v1: one hub, one account per job. Same checks as above, plus the simulator.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            contract-v1
+            contract-v1/sim-tests
+            contract-v1/sandbox-tests
+      - name: install binaryen (wasm-opt)
+        run: npm install --global binaryen@134.0.0
+      - name: build wasm
+        run: |
+          cd contract-v1 && ./build.sh && sha256sum target/near/*.wasm
+          echo "KAVREN_V1_WASM=$PWD/target/near" >> "$GITHUB_ENV"
+      - name: simulator tests (real VM, many accounts, injected failures)
+        run: cd contract-v1/sim-tests && cargo test --locked --no-fail-fast -- --nocapture
+      - name: sandbox tests (real node, real access keys, hub with no keys)
+        run: cd contract-v1/sandbox-tests && cargo test --locked -- --test-threads=1 --nocapture
 
   web:
     runs-on: ubuntu-24.04

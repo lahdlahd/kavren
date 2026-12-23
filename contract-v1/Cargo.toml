@@ -1,0 +1,13 @@
+[workspace]
+resolver = "2"
+members = ["types", "hub", "job", "test-publisher"]
+exclude = ["sim-tests", "sandbox-tests"]
+
+[profile.release]
+codegen-units = 1
+opt-level = "z"
+lto = true
+debug = false
+strip = true
+panic = "abort"
+overflow-checks = true

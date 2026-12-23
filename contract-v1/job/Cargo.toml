@@ -1,0 +1,14 @@
+[package]
+name = "kavren-v1-job"
+version = "1.0.0"
+edition = "2021"
+description = "KAVREN v1 job contract"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+near-sdk = "=5.30.0"
+kavren-v1-types = { path = "../types" }
