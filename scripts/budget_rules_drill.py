@@ -1,16 +1,17 @@
 """Live drill of the owner's budget rules on testnet (gas only; no job can be created).
 
-The buyer agent's function-call key tries four create_job calls that each break exactly ONE rule of the
+The buyer agent's function-call key tries five create_job calls that each break exactly ONE rule of the
 owner's policy for buyer-agent.lahd-kavren.testnet (not the MCP agent's budget):
   1. amount above max_per_job        -> "amount exceeds max_per_job"
   2. a provider not on the allowlist -> "provider not allowed by policy"
   3. a job type not on the allowlist -> "template not allowed by policy"
-  4. after the budget has expired    -> "budget expired"
+  4. more than the daily cap         -> "max_per_day reached"
+  5. after the budget has expired    -> "budget expired"
 Every call carries deliberately malformed hashes, so even if a rule check were missing the contract would
 still refuse the call (with a DIFFERENT message, which this script reports as a problem). No escrow moves.
 
-Step 4 needs the owner to shorten the budget's expiry for about 2 minutes and then restore the original
-policy; the script prints both NEAR CLI commands (run them in Windows PowerShell) and checks the result.
+Steps 4 and 5 need the owner to lower the daily cap and shorten the expiry for about 3 minutes, and then
+restore the original policy (the agent must already have spent something today, UTC); the script prints both NEAR CLI commands (run them in Windows PowerShell) and checks the result.
 
 Run (from ~/kavren):
   BUYER_OWNER_ACCOUNT_ID=lahd-kavren.testnet .venv/bin/python scripts/budget_rules_drill.py
@@ -45,6 +46,8 @@ def main() -> None:
     print(f"Budget rules drill on {agent}. Policy: max {int(policy['max_per_job']) / 1e24:g} NEAR per job, "
           f"providers {policy['allowed_providers']}, job types {policy['allowed_templates']}, "
           f"expires {time.strftime('%Y-%m-%d %H:%M', time.localtime(policy['expires_at']))}.")
+    if budget["spend_day"] != int(time.time()) // 86400 or int(budget["spent_today"]) < 10**22:
+        sys.exit("run this after at least one job today (UTC), so that the daily cap has something to count")
     if input("Type 'go' to start: ").strip() != "go":
         sys.exit("cancelled")
 
@@ -77,24 +80,26 @@ def main() -> None:
             "provider not allowed by policy")
     attempt("3. job type not on the allowlist", args(template_id="leads-v1"), "template not allowed by policy")
 
-    # ---- 4. expired budget: needs the owner (full-access key) twice
-    expiry = int(time.time()) + 150
-    short = {**policy, "expires_at": expiry}
+    # ---- 4 and 5. daily cap and expiry: need the owner (full-access key) twice
+    price = "240000000000000000000000"  # exactly one job a day: today's spending already uses part of it
+    expiry = int(time.time()) + 200
+    short = {**policy, "max_per_job": price, "max_per_day": price, "expires_at": expiry}
     b64 = lambda p: base64.b64encode(json.dumps({"agent_id": agent, "policy": p}).encode()).decode()
     cli = ("near contract call-function as-transaction {c} update_policy base64-args '{a}' prepaid-gas '30.0 Tgas' "
            "attached-deposit '1 yoctoNEAR' sign-as {o} network-config testnet sign-with-keychain send")
-    print("\nStep 4 needs you. In Windows PowerShell, run this to make the budget expire about 2 minutes from now:\n")
+    print("\nSteps 4 and 5 need you. In Windows PowerShell, run this within a minute. It lowers the daily cap and makes the budget expire about 3 minutes from now:\n")
     print(cli.format(c=contract, a=b64(short), o=owner))
     input("\nPress Enter once that transaction succeeded... ")
     p = bc.view("get_budget", {"owner_id": owner, "agent_id": agent})["policy"]
     if p["expires_at"] != expiry:
-        sys.exit("the shortened expiry is not on-chain yet; nothing else was changed")
+        sys.exit("the temporary rules are not on-chain yet; nothing else was changed")
+    attempt("4. over the daily cap", args(), "max_per_day reached")
     while time.time() < expiry + 20:
         left = int(expiry + 20 - time.time())
         print(f"\r  waiting for the budget to expire: {left // 60:02d}:{left % 60:02d} ", end="", flush=True)
         time.sleep(5)
     print()
-    attempt("4. budget expired", args(), "budget expired")
+    attempt("5. budget expired", args(), "budget expired")
 
     print("\nNow restore the original rules. In Windows PowerShell, run:\n")
     print(cli.format(c=contract, a=b64(policy), o=owner))
@@ -105,7 +110,7 @@ def main() -> None:
     ok = all(r.get("refused") and r.get("expected") for r in results) and restored
     out = {"agent": agent, "results": results, "policy_restored": restored,
            "balance_before": budget["balance"], "balance_after": after["balance"], "open_jobs_after": after["open_jobs"],
-           "result": "ALL FOUR RULES ENFORCED ON-CHAIN" if ok else "PROBLEM"}
+           "result": "ALL FIVE RULES ENFORCED ON-CHAIN" if ok else "PROBLEM"}
     print(json.dumps(out, indent=2))
 
 

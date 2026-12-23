@@ -136,15 +136,49 @@ class AgentChain:
         """The job's own record, read from the job's account."""
         return self.views.get_job(job_id)
 
-    def call(self, method: str, args: dict):
+    def call(self, method: str, args: dict, to: Optional[str] = None):
+        """A call to the hub. `to` is another contract: used only to show that this key can't reach one."""
         from py_near.account import Account
 
         async def go():
             acc = Account(self.account_id, self.private_key, self.rpc_url)
             await acc.startup()
             try:
-                r = await acc.function_call(self.contract_id, method, args, gas=self.GAS, amount=0)
+                r = await acc.function_call(to or self.contract_id, method, args, gas=self.GAS, amount=0)
             except Exception as e:  # py-near raises for most contract panics; keep the tx hash
+                raise ChainCallError(method, _describe(e), getattr(e, "trx_hash", None)) from e
+            finally:
+                await acc.shutdown()
+            status = getattr(r, "status", {})
+            if not (isinstance(status, dict) and "SuccessValue" in status):
+                raise ChainCallError(method, failure_text(r), r.transaction.hash)
+            raw = base64.b64decode(status["SuccessValue"] or "")
+            return {"tx": r.transaction.hash, "value": json.loads(raw) if raw else None}
+
+        return asyncio.run(go())
+
+
+class StrangerChain:
+    """An outsider with a FULL-ACCESS key to its own throwaway account: it can call any contract, with
+    any bytes and any deposit. Used by the attack gallery, never by the agents."""
+
+    GAS = 100 * 10**12
+
+    def __init__(self, rpc_url, contract_id: str, account_id: str, private_key: str):
+        self.views = NearChain(rpc_url, contract_id)
+        self.contract_id, self.account_id, self.private_key = contract_id, account_id, private_key
+
+    def call(self, to: str, method: str, args, deposit: int = 0):
+        from py_near import transactions
+        from py_near.account import Account
+        raw_args = args if isinstance(args, bytes) else json.dumps(args).encode()
+
+        async def go():
+            acc = Account(self.account_id, self.private_key, self.views.rpcs)
+            await acc.startup()
+            try:
+                r = await acc.sign_and_submit_tx(to, [transactions.create_function_call_action(method, raw_args, self.GAS, deposit)])
+            except Exception as e:
                 raise ChainCallError(method, _describe(e), getattr(e, "trx_hash", None)) from e
             finally:
                 await acc.shutdown()

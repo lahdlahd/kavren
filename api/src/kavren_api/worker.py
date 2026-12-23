@@ -7,6 +7,7 @@ import os
 import time
 from pathlib import Path
 
+from . import backup
 from .chain import NearChain
 from .config import Settings
 from .db import bind_contract, make_engine
@@ -23,6 +24,8 @@ def run_once(svc: Service) -> dict:
         out["reveals"] = svc.reveal_finished()
         out["deleted"] = svc.apply_retention()
         svc.purge_auth()
+        if out["deleted"] and svc.settings.database_url.startswith("sqlite:///"):
+            backup.drop_deleted(svc.settings)  # a deleted file must not live on inside a backup
     except Exception:  # keep the loop alive; each item records its own error
         log.exception("worker pass failed")
     try:  # separate: an attestation problem can never hold up verdicts, reveals or retention

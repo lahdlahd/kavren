@@ -4,6 +4,7 @@
 //!   {"op":"init","now":..,"hub":"v1.x","guardian":"..","accounts":["..",..]}
 //!   {"op":"call","from","to","method","args","deposit":"yocto","tgas":100}
 //!        -> {"ok":bool,"value":<json|null>,"errors":[..],"logs":[..]}
+//!        (or "hex":"..." instead of "args", for raw argument bytes)
 //!   {"op":"view","to","method","args"}   -> {"value":..}, or {"missing":true} for no such account
 //!   {"op":"time","now":..}   {"op":"balance","id":".."}   {"op":"fault","receiver","what"}
 
@@ -34,7 +35,12 @@ fn main() {
             }
             "call" => {
                 let deposit = c["deposit"].as_str().unwrap_or("0").parse().unwrap();
-                let t = w.call_gas(&s("from"), &s("to"), &s("method"), c["args"].clone(), deposit, c["tgas"].as_u64().unwrap_or(100));
+                let t = if let Some(h) = c["hex"].as_str() {
+                    let raw = (0..h.len()).step_by(2).map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap()).collect();
+                    w.call_raw(&s("from"), &s("to"), &s("method"), raw)
+                } else {
+                    w.call_gas(&s("from"), &s("to"), &s("method"), c["args"].clone(), deposit, c["tgas"].as_u64().unwrap_or(100))
+                };
                 let value = match &t.result {
                     Ok(v) if !v.is_empty() => serde_json::from_slice(v).unwrap_or(Value::Null),
                     _ => Value::Null,

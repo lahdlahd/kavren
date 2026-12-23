@@ -48,7 +48,8 @@ class RealContracts:
     def send(self, sender, method, args, deposit=0, tgas=100, to=CONTRACT):
         self._tick()
         self.n += 1
-        r = self._send(op="call", **{"from": sender}, to=to, method=method, args=args, deposit=str(deposit), tgas=tgas)
+        a = {"hex": args.hex()} if isinstance(args, bytes) else {"args": args}
+        r = self._send(op="call", **{"from": sender}, to=to, method=method, deposit=str(deposit), tgas=tgas, **a)
         if not r["ok"]:
             raise ChainCallError(method, " | ".join(r["errors"]), f"tx{self.n}")
         return {"tx": f"tx{self.n}", "value": r["value"]}
@@ -101,7 +102,19 @@ class RealAgentChain:
     def job(self, job_id):
         return self.c.get_job(job_id)
 
-    def call(self, method, args):
+    def call(self, method, args, to=None):
+        if to not in (None, CONTRACT) and self.methods is not None:
+            raise ChainCallError(method, f"InvalidTxError: InvalidAccessKeyError: ReceiverMismatch {{tx_receiver: {to}}}", None)
         if self.methods is not None and method not in self.methods:
             raise ChainCallError(method, f"InvalidTxError: InvalidAccessKeyError: MethodNameMismatch {{method_name: {method}}}", None)
         return self.c.send(self.account_id, method, args)
+
+
+class RealStranger:
+    """StrangerChain's interface: any contract, any bytes, any deposit."""
+
+    def __init__(self, contracts: RealContracts, account_id: str = STRANGER):
+        self.c, self.account_id, self.contract_id = contracts, account_id, CONTRACT
+
+    def call(self, to, method, args, deposit=0):
+        return self.c.send(self.account_id, method, args, deposit=deposit, to=to)

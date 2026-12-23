@@ -10,9 +10,10 @@ An archive (kavren-backup-YYYYmmddTHHMMSSZ.tar.gz) holds:
   MANIFEST.json  sha256 and size of every member, row counts, creation time
 
 Backups contain private files, so they get the same treatment: they stay on the
-service's private disk (or the owner's own machine after export), and `create`
-deletes archives older than FILE_RETENTION_DAYS, so a backup never keeps a file
-longer than the published retention policy.
+service's private disk (or the owner's own machine after export), `create` deletes
+archives older than FILE_RETENTION_DAYS, and as soon as the service deletes a private
+file, every archive that still holds it is deleted too (`drop_deleted`). Age alone isn't
+enough: an archive made just before a deletion would keep the file for days longer.
 """
 from __future__ import annotations
 
@@ -84,7 +85,28 @@ def create(settings: Settings, out_dir: Path, now: float | None = None) -> Path:
         partial.replace(target)  # only complete archives ever carry the final name
     os.chmod(target, 0o600)
     prune(out_dir, settings.file_retention_days, now)
-    return target
+    drop_deleted(settings, out_dir)  # a file may have been deleted while this archive was being written
+    return target if target.exists() else max(out_dir.glob(f"{PREFIX}*.tar.gz"))
+
+
+def drop_deleted(settings: Settings, out_dir: Path | None = None) -> list[Path]:
+    """Delete every archive holding a private file that the service no longer has, and make a fresh
+    backup if that leaves none. Called by the worker right after retention deletes something."""
+    out_dir = out_dir or default_out(settings)
+    if not out_dir.exists():
+        return []
+    root = Path(settings.storage_dir)
+    live = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()}
+    gone = []
+    for a in sorted(out_dir.glob(f"{PREFIX}*.tar.gz")):
+        with tarfile.open(a) as t:
+            held = {n[len("files/"):] for n in t.getnames() if n.startswith("files/")}
+        if held - live:
+            a.unlink()
+            gone.append(a)
+    if gone and not list(out_dir.glob(f"{PREFIX}*.tar.gz")):
+        create(settings, out_dir)
+    return gone
 
 
 def prune(out_dir: Path, retention_days: int, now: float | None = None) -> list[Path]:

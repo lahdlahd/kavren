@@ -187,6 +187,19 @@ def failure_text(result) -> str:
     return " | ".join(dict.fromkeys(parts))
 
 
+def tx_failures(body: dict) -> str | None:
+    """From an RPC `tx` answer: why the transaction failed, inner receipts included. None if it succeeded."""
+    status = body.get("status", {})
+    if not (isinstance(status, dict) and "Failure" in status):
+        return None
+    parts = [json.dumps(status["Failure"])]
+    for o in body.get("receipts_outcome", []):
+        st = o.get("outcome", {}).get("status", {})
+        if isinstance(st, dict) and "Failure" in st:
+            parts.append(json.dumps(st["Failure"]))
+    return " | ".join(dict.fromkeys(parts))
+
+
 class _RpcRaceFilter(logging.Filter):
     """py-near sends each request to several RPC servers at once and keeps the first
     answer. When a slower server then drops its connection, asyncio logs 'Task exception

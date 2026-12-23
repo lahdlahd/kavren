@@ -12,11 +12,12 @@ sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 from fake_contract import BUYER, CONTRACT, EVALUATOR, NEAR, OWNER, PROVIDER  # noqa: E402
 from new_agent_key import ROLES  # noqa: E402  (the key scopes the owner really creates)
-from real_contract import AVAILABLE, GUARDIAN, STRANGER, RealAgentChain, RealContracts  # noqa: E402
+from real_contract import AVAILABLE, GUARDIAN, STRANGER, RealAgentChain, RealContracts, RealStranger  # noqa: E402
 from test_buyer import INPUT, Clock, fc_key, policy, provider_does_work  # noqa: E402
 from test_provider import Scripted  # noqa: E402
 
 import attack_gallery as ag  # noqa: E402
+import v1_drills  # noqa: E402
 from kavren_agents.buyer import BuyerAgent  # noqa: E402
 from kavren_agents.common import ApiClient, provider_refs  # noqa: E402
 from kavren_agents.mcp_server import BuyerTools  # noqa: E402
@@ -205,14 +206,81 @@ def test_provider_sees_jobs_beyond_the_first_hundred(w):
     assert p.tick()[0] ["job_id"] == 120 and p.cursor == 120
 
 
-def test_the_attack_gallery_holds_against_the_real_contracts(w):
+def gallery(w, stranger=False, wait=None):
     c = w["contract"]
     scoped = lambda acct, role: RealAgentChain(c, acct, ROLES[role][2])  # noqa: E731
-    before = c.balance(PROVIDER)
-    g = ag.Gallery(owner_id=OWNER, buyer_id=BUYER, buyer_chain=scoped(BUYER, "buyer-agent"), buyer_api=w["agent"].api,
-                   provider_id=PROVIDER, provider_chain=scoped(PROVIDER, "provider-agent"), provider_api=w["prov_api"],
-                   evaluator_chain=scoped(EVALUATOR, "evaluator"), wait=w["svc"].process_pending, clock=w["clock"], log=lambda s: None)
+    return ag.Gallery(owner_id=OWNER, buyer_id=BUYER, buyer_chain=scoped(BUYER, "buyer-agent"), buyer_api=w["agent"].api,
+                      provider_id=PROVIDER, provider_chain=scoped(PROVIDER, "provider-agent"), provider_api=w["prov_api"],
+                      evaluator_chain=scoped(EVALUATOR, "evaluator"), wait=wait or w["svc"].process_pending, clock=w["clock"],
+                      log=lambda s: None, balance=c.balance, stranger=RealStranger(c) if stranger else None)
+
+
+def test_the_original_attack_gallery_holds_against_the_real_contracts(w):
+    c, before = w["contract"], w["contract"].balance(PROVIDER)
+    g = gallery(w)
     bad = [(r.title, r.expected, r.actual) for r in g.run() if not r.ok]
     assert not bad, bad
     assert len(g.results) == 21 and g.money["paid_to_provider"] == 0
     assert c.balance(PROVIDER) == before
+
+
+def test_the_full_gallery_with_a_stranger_and_a_passed_job(w, tmp_path):
+    c, before = w["contract"], w["contract"].balance(PROVIDER)
+    start = int(budget(w)["balance"])
+    g = gallery(w, stranger=True)
+    bad = [(r.title, r.expected, r.actual) for r in g.run() if not r.ok]
+    assert not bad, bad
+    assert len(g.results) == 39 and sum("tranger" in r.title for r in g.results) == 13
+    assert g.money["paid_to_provider"] == 0 and c.balance(PROVIDER) == before + PRICE  # the honest job only
+    assert start - int(budget(w)["balance"]) < PRICE + NEAR // 10
+    ag.write_report(tmp_path / "A.md", g, "now", CONTRACT, None)
+    assert "39 of 39 outcomes matched" in (tmp_path / "A.md").read_text()
+
+
+def test_a_successful_attack_would_be_reported_as_a_miss(w):
+    g = gallery(w, stranger=True)
+    job_id, *_ = g._open_job()
+    r = g._expect_rejected("harmless call", "Contract", g.stranger, STRANGER, "sync_job", {"job_id": job_id}, "refused", job_id)
+    assert r.ok is False and "UNEXPECTEDLY SUCCEEDED" in r.actual
+
+
+def test_retry_drill_with_the_provider_agent(w):
+    p, started = w["provider"](), []
+
+    def wait():
+        w["clock"].t += 15
+        if started:
+            p.tick()
+        w["svc"].process_pending()
+    out = v1_drills.retry(gallery(w, wait=wait), say=lambda s: started.append(1) if "START" in s else None)
+    assert out["result"] == "OK" and out["verdicts"] == ["FAIL", "PASS"], out
+
+
+def test_timeout_drill(w):
+    def wait():
+        w["clock"].t += 60  # and the evaluator never runs
+    out = v1_drills.timeout(gallery(w, wait=wait), say=lambda s: None)
+    assert out["result"] == "OK" and out["returned_near"] == 0.24, out
+
+
+def test_deletion_drill(w):
+    from dataclasses import replace
+
+    from kavren_api import backup
+    from kavren_api.worker import run_once
+    jid = drop(w)[0]["job_id"]
+    w["provider"]().tick()
+    run_once(w["svc"])
+    data = w["tmp"]
+    backup.create(w["svc"].settings, data / "backups")
+    assert v1_drills.private_files(data)["files"]
+    w["svc"].settings = replace(w["svc"].settings, file_retention_days=0)  # what serve-delete-now does
+
+    def wait():
+        w["clock"].t += 15
+        run_once(w["svc"])
+    get = lambda u: w["agent"].api.request("GET", u).status_code  # noqa: E731
+    out = v1_drills.deletion(data, get, [jid], wait)
+    assert out["result"] == "OK" and out["api_answers"] == {jid: 410}, out
+    # and the check itself isn't a rubber stamp: with nothing to delete it says so
+    assert v1_drills.deletion(data, get, [jid], wait, tries=1)["result"] == "PROBLEM"

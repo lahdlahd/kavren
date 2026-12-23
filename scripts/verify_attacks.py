@@ -15,7 +15,7 @@ import re
 import sys
 from pathlib import Path
 
-from kavren_api.chain import NearChain
+from kavren_api.chain import NearChain, tx_failures
 
 LINK = re.compile(r"\[(?P<label>[a-z_ ]+) [^\]]*\]\(https://testnet\.nearblocks\.io/txns/(?P<hash>\w+)\)")
 QUOTE = re.compile(r"rejected on-chain: “([^”]+)”")
@@ -30,8 +30,8 @@ def tx_status(rpc: NearChain, h: str, senders: list[str]):
             continue
         if "result" in body:
             t = body["result"]["transaction"]
-            return t["signer_id"], body["result"]["status"], t["receiver_id"]
-    return None, None, None
+            return t["signer_id"], body["result"]["status"], t["receiver_id"], tx_failures(body["result"]) or ""
+    return None, None, None, ""
 
 
 def main() -> None:
@@ -40,6 +40,9 @@ def main() -> None:
     contract = re.search(r"against `([^`]+)`", text).group(1)
     parent = contract.split(".", 1)[1]
     senders = [f"buyer-agent.{parent}", f"provider-agent.{parent}", f"evaluator.{parent}", parent]
+    stranger = Path("~/.kavren/v1/stranger.env").expanduser()
+    if stranger.exists():
+        senders += [ln.split("=", 1)[1] for ln in stranger.read_text().splitlines() if ln.startswith("STRANGER_ACCOUNT_ID=")]
     rpc = NearChain("", contract)
     bad = 0
     for line in text.splitlines():
@@ -49,11 +52,11 @@ def main() -> None:
         q = QUOTE.search(line)
         for m in LINK.finditer(line):
             label, h = m.group("label"), m.group("hash")
-            sender, st, receiver = tx_status(rpc, h, senders)
+            sender, st, receiver, why = tx_status(rpc, h, senders)
             if st is None:
                 ok, got = False, "NOT FOUND on-chain"
             elif label == "rejected tx":
-                fail = json.dumps(st.get("Failure", ""))
+                fail = why
                 ok = "Failure" in st and q is not None and q.group(1) in fail
                 got = f"failed: {q.group(1) if ok else fail[:120]}"
             else:
@@ -62,7 +65,7 @@ def main() -> None:
             role = {"submit": "provider-agent.", "create_job": "buyer-agent.", "refund_job": "buyer-agent."}.get(label)
             if role and sender and not sender.startswith(role):
                 ok, got = False, got + f" — signed by {sender}, expected {role}{parent}"
-            ok = ok and receiver == contract
+            ok = ok and (receiver == contract or receiver.endswith("." + contract))  # the hub or one of its jobs
             bad += not ok
             print(f"{'OK  ' if ok else 'BAD '} row {n:>2} {label:<11} {h[:10]}… signed by {sender}: {got}")
     print(f"\n{'all transactions match the report' if not bad else f'{bad} MISMATCH(ES)'}")

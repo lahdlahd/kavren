@@ -50,7 +50,7 @@ def main() -> None:
     buyer = load_env_file("~/.kavren/v1/buyer-agent.env")
     prov = load_env_file("~/.kavren/v1/provider-agent.env")
     rpc, contract = os.environ.get("NEAR_RPC_URL", ""), buyer["KAVREN_CONTRACT_ID"]
-    api_url = os.environ.get("KAVREN_API_URL", "https://kavren.onrender.com")
+    api_url = os.environ.get("KAVREN_API_URL", "http://127.0.0.1:8000")
     owner = os.environ.get("BUYER_OWNER_ACCOUNT_ID") or sys.exit("set BUYER_OWNER_ACCOUNT_ID")
     b_id, p_id = buyer["BUYER_AGENT_ACCOUNT_ID"], prov["PROVIDER_ACCOUNT_ID"]
     bc = AgentChain(rpc, contract, b_id, buyer["BUYER_AGENT_FC_PRIVATE_KEY"])
@@ -100,6 +100,8 @@ def main() -> None:
     for attempt in range(8):  # block time can trail the wall clock by a few seconds
         try:
             ref = bc.call("refund_job", {"job_id": job_id})
+            if ref["value"] is not True:
+                raise RuntimeError("the refund bounced; it can be repeated")
             break
         except Exception as e:  # noqa: BLE001
             if attempt == 7:
@@ -115,7 +117,7 @@ def main() -> None:
     out.update(refund_tx=ref["tx"], status=j["status"], budget_after=near(after["balance"]),
                result="DEADLINE REFUND OK" if ok and all(s.get("refused") and s.get("expected") for s in out["steps"])
                else "PROBLEM")
-    print(f"\nproof page: https://kavren.onrender.com/job/?id={job_id}")
+    print(f"\nproof page: {api_url}/job/?id={job_id}")
     print(json.dumps(out, indent=2))
     print("You can start the provider agent again now.")
 

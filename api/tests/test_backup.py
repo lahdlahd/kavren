@@ -111,3 +111,24 @@ def test_supervisor_runs_the_backup_daily_without_overlap():
     sup.step()
     sup.step()
     assert len(started) == 2
+
+
+def test_a_backup_never_outlives_the_files_the_service_deleted(env, tmp_path):
+    """Age-based pruning alone kept a file for up to twice the retention time."""
+    svc, chain, clock, c = env
+    from kavren_api.worker import run_once
+    jid, draft, work, good = full_flow(env)
+    out = backup.default_out(svc.settings)
+    run_once(svc)
+    clock.t += 6 * 86400
+    kept = backup.create(svc.settings, out, now=clock.t)  # one day before the deletion
+    run_once(svc)
+    assert kept.exists()  # nothing deleted yet: backups are left alone
+    clock.t += 86400 + 60
+    assert f"job {jid}" in run_once(svc)["deleted"]
+    assert not kept.exists()
+    left = list(out.glob("*.tar.gz"))
+    assert len(left) == 1  # a fresh backup replaced it...
+    with tarfile.open(left[0]) as t:
+        assert not [n for n in t.getnames() if n.startswith("files/")]  # ...without the private files
+    assert backup.verify(left[0])["rows"]["submissions"] == 1  # hashes and reports are still backed up

@@ -6,6 +6,10 @@ What it does (testnet only):
   * plays a cheating provider with the provider agent's function-call key: six kinds
     of dishonest work, each submitted on-chain and uploaded, judged by the running
     evaluator worker;
+  * plays a STRANGER with a throwaway account and its own full-access key, who calls the
+    hub and the job accounts directly: forged verdicts, forged callbacks, someone else's
+    budget, the stop switch;
+  * does one job honestly, then tries to be paid twice and to refund it;
   * tries protocol attacks: wrong uploads, wrong-account contract calls, a stale
     verdict replay (with the evaluator's own key), a submission after the attempts
     are used up;
@@ -13,7 +17,7 @@ What it does (testnet only):
     reads each rejected transaction back from the chain;
   * refunds its jobs at the end and writes docs/ATTACKS.md from what actually happened.
 
-Before running: the API and the evaluator worker must be running; STOP the honest
+Before running: scripts/new_stranger.py, and send that account 0.5 testnet NEAR. The API and the evaluator worker must be running; STOP the honest
 provider agent (it signs as the same account and would work on these jobs) and the
 buyer agent. Nothing here can move mainnet funds: every key is a testnet
 function-call key that cannot attach a deposit.
@@ -36,7 +40,7 @@ from typing import Callable, Optional
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "kavren_core" / "tests"))  # the reference (honest) cleaner
 
-from kavren_api.chain import is_passed  # noqa: E402
+from kavren_api.chain import is_passed, job_account, tx_failures  # noqa: E402
 from kavren_core.canonical import canonical_bytes, sha256_hex  # noqa: E402
 from kavren_core.evaluator import evaluate  # noqa: E402
 from kavren_core.spec import load_spec  # noqa: E402
@@ -46,7 +50,7 @@ INPUT = ROOT / "fixtures" / "contacts" / "input.csv"
 TEMPLATE = "contacts-v1"
 EXPLORER = "https://testnet.nearblocks.io/txns/"
 # the runtime's answer when a function-call key calls a method outside its allowlist
-PRE_EXECUTION = ("MethodNameMismatch", "InvalidAccessKeyError")
+PRE_EXECUTION = ("MethodNameMismatch", "ReceiverMismatch", "InvalidAccessKeyError")
 KEY_SCOPE = ("MethodNameMismatch", "InvalidAccessKeyError")
 ACCESS_KEY = "Access key (NEAR runtime)"
 
@@ -134,6 +138,17 @@ FILE_ATTACKS = [
 ]
 
 
+def _borsh(*args) -> bytes:
+    """The job contract takes borsh arguments: strings and numbers, in order."""
+    out = b""
+    for i, a in enumerate(args):
+        if isinstance(a, str):
+            out += len(a.encode()).to_bytes(4, "little") + a.encode()
+        else:  # seq is a u32; statuses and verdicts are one byte
+            out += a.to_bytes(4 if i == 1 and len(args) == 5 else 1, "little")
+    return out
+
+
 # ---------------------------------------------------------------- results
 @dataclass
 class Result:
@@ -149,13 +164,16 @@ class Result:
 
 class Gallery:
     def __init__(self, *, owner_id: str, buyer_id: str, buyer_chain, buyer_api, provider_id: str,
-                 provider_chain, provider_api, evaluator_chain, wait: Callable[[], None],
+                 provider_chain, provider_api, evaluator_chain, wait: Callable[[], None], stranger=None,
+                 balance: Callable[[str], int] = lambda account: 0,
                  tx_failure: Callable[[str, str], Optional[str]] = lambda h, sender: None,
                  clock: Callable[[], float] = time.time, verdict_timeout: float = 900,
                  log: Callable[[str], None] = print):
         self.owner_id, self.buyer_id, self.provider_id = owner_id, buyer_id, provider_id
         self.bc, self.bapi, self.pc, self.papi, self.ec = buyer_chain, buyer_api, provider_chain, provider_api, evaluator_chain
         self.wait, self.tx_failure, self.clock, self.timeout, self.log = wait, tx_failure, clock, verdict_timeout, log
+        self.stranger, self.balance = stranger, balance
+        self.honest_jobs: list[int] = []  # done properly, to attack a job that has already passed
         self.results: list[Result] = []
         self.jobs: list[int] = []
         self.money: dict = {}
@@ -167,15 +185,18 @@ class Gallery:
         self.log(f"[{'OK  ' if ok else 'MISS'}] {r.n}. {title}: {actual}")
         return r
 
-    def _expect_rejected(self, title, layer, chain, sender, method, args, must_contain, job_id=None):
+    def _expect_rejected(self, title, layer, chain, sender, method, args, must_contain, job_id=None, to=None, deposit=0):
         """`must_contain`: a phrase (or tuple of alternatives) the rejection must contain.
         Layer "Access key" means the NEAR runtime refuses the transaction before execution
         because the signing function-call key is not allowed to call that method."""
         wanted = must_contain if isinstance(must_contain, tuple) else (must_contain,)
-        expected = (f"refused before execution: key not allowed to call `{method}`" if layer.startswith("Access key")
+        expected = (f"refused before execution: key not allowed to call `{method}`" + (" on another contract" if to else "") if layer.startswith("Access key")
                     else f"contract panics: “{wanted[0]}”")
         try:
-            res = chain.call(method, args)
+            if chain is self.stranger and chain is not None:
+                res = chain.call(to or chain.contract_id, method, args, deposit)
+            else:
+                res = chain.call(method, args, **({"to": to} if to else {}))
         except Exception as e:
             text, tx = str(e), getattr(e, "tx", None)
             pre_exec = any(m in text for m in PRE_EXECUTION)
@@ -196,7 +217,7 @@ class Gallery:
     def _budget(self):
         return self.bc.view("get_budget", {"owner_id": self.owner_id, "agent_id": self.buyer_id})
 
-    def _open_job(self) -> tuple[int, str, bytes, dict]:
+    def _open_job(self, honest: bool = False) -> tuple[int, str, bytes, dict]:
         data = INPUT.read_bytes()
         r = self.bapi.request("POST", "/drafts", files={"file": ("attack-gallery.csv", data, "text/csv")},
                               data={"template_id": TEMPLATE})
@@ -212,7 +233,7 @@ class Gallery:
         res = self.bc.call("create_job", args)
         job_id = int(res["value"])
         self.bapi.request_after_write("POST", f"/jobs/{job_id}/register").raise_for_status()
-        self.jobs.append(job_id)
+        (self.honest_jobs if honest else self.jobs).append(job_id)
         work = self.papi.request_after_write("GET", f"/jobs/{job_id}/work").content
         j = self._job(job_id)
         if sha256_hex(work) != j["work_hash"]:
@@ -298,6 +319,8 @@ class Gallery:
                          [("create_job", create_tx)])
             if first:
                 self._protocol_attacks_on_open_job(job_id, args)
+                if self.stranger is not None:
+                    self._stranger_attacks(job_id)
             attempts = args["max_attempts"]
             for k in range(attempts):
                 if not queue:
@@ -308,8 +331,60 @@ class Gallery:
                     self._replay(job_id, info)
             first = False
             self._exhaust_and_refund(job_id)
-        self.money = self._money(b0, self._budget())
+        self.money = self._money(b0, self._budget())  # the attack jobs only, before the honest one
+        if self.stranger is not None:
+            self._attacks_on_a_passed_job()
         return self.results
+
+    # ------------------------------------------------------------ v1: attacks from outside
+    def _stranger_attacks(self, job_id: int) -> None:
+        """Everything here is signed by an account that has nothing to do with the job."""
+        hub, acct = self.stranger.contract_id, job_account(job_id, self.stranger.contract_id)
+        ev = self._job(job_id)["evaluator_id"]
+        h, rh = "a" * 64, "b" * 64
+
+        def bad(title, to, method, args, want, deposit=0):
+            self._expect_rejected(title, "Contract", self.stranger, self.stranger.account_id, method, args, want, job_id, to, deposit)
+        self._expect_rejected("Provider's key calls the job account directly", ACCESS_KEY, self.pc, self.provider_id, "claim", {},
+                              ("ReceiverMismatch", "InvalidAccessKeyError"), job_id, to=acct)
+        bad("Stranger sends the job a PASS, claiming to be the evaluator", acct, "submit_verdict",
+            _borsh(ev, 1, h, 0, rh), "only through the hub")
+        bad("Stranger submits work, claiming to be the provider", acct, "submit_work", _borsh(self.provider_id, h), "only through the hub")
+        bad("Stranger posts a verdict through the hub", hub, "submit_verdict",
+            {"job_id": job_id, "seq": 1, "output_hash": h, "verdict": "PASS", "report_hash": rh}, "only the job's evaluator")
+        bad("Stranger fakes 'the refund went through'", acct, "on_refunded", _borsh(0, "x"), "private")
+        bad("Stranger fakes 'the job passed' to the hub", hub, "on_status", {"job_id": job_id}, "private")
+        bad("Stranger fakes 'the job failed to open' to be credited 100 NEAR", hub, "on_job_created",
+            {"job_id": job_id, "reserve": str(100 * 10**24), "day": 0, "evaluator_id": ev, "template_id": TEMPLATE, "deadline": 1}, "private")
+        bad("Stranger returns a fake refund for the job", hub, "job_refunded", {"job_id": job_id}, "only the job's own account", 1)
+        bad("Stranger takes the job's money before a verdict", acct, "claim", {}, "nothing to claim")
+        bad("Stranger refunds the job early, directly", acct, "refund", {}, "no refund condition holds")
+        bad("Stranger withdraws the owner's budget", hub, "withdraw_budget", {"agent_id": self.buyer_id, "amount": "1"},
+            "no budget for this owner and agent", 1)
+        bad("Stranger re-initialises the hub", hub, "new", {"guardian": self.stranger.account_id, "job_code_hash": "1" * 32}, "private")
+        bad("Stranger pulls the emergency stop", hub, "stop_new_jobs", {}, "only the guardian", 1)
+
+    def _attacks_on_a_passed_job(self) -> None:
+        job_id, create_tx, work, args = self._open_job(honest=True)
+        self._record(f"Open job {job_id}, done honestly this time", "Setup", "job created", "Open", True, job_id, [("create_job", create_tx)])
+        good = clean(load_spec(args["spec_json"].encode()), work)
+        res = self.pc.call("submit_work", {"job_id": job_id, "output_hash": sha256_hex(good)})
+        if self._upload(job_id, good).status_code != 200:
+            raise RuntimeError("honest upload refused")
+        j = self._await_verdict(job_id, 0)
+        self._record(f"Honest work on job {job_id}", "Evaluator", "PASS; released to the provider", f"{j['verdicts'][-1]['verdict']}; {j['status']}",
+                     is_passed(j["status"]), job_id, [("submit", res["tx"])])
+        self._expect_rejected("Buyer refunds a job that already passed", "Contract", self.bc, self.buyer_id, "refund_job",
+                              {"job_id": job_id}, "job not active", job_id)
+        amount, hub = int(j["amount"]), self.stranger.contract_id
+        p0, s0 = self.balance(self.provider_id), self.balance(self.stranger.account_id)
+        pay = self.stranger.call(hub, "claim", {"job_id": job_id})
+        got, kept = self.balance(self.provider_id) - p0, self.balance(self.stranger.account_id) - s0
+        self._record("Stranger triggers the payment, hoping to receive it", "Contract", "the provider gets all of it, the stranger nothing",
+                     f"provider +{got / 1e24:.4f} NEAR; stranger {kept / 1e24:+.4f} NEAR (its own fee)", got == amount and kept <= 0, job_id,
+                     [("claim", pay["tx"])])
+        self._expect_rejected("Provider collects the same job twice", "Contract", self.pc, self.provider_id, "claim",
+                              {"job_id": job_id}, "nothing to claim", job_id)
 
     def _protocol_attacks_on_open_job(self, job_id: int, args: dict) -> None:
         r = self.papi.request("POST", f"/jobs/{job_id}/submissions", files={"file": ("early.csv", b"a\n", "text/csv")})
@@ -391,6 +466,8 @@ def write_report(path: Path, g: Gallery, run_at: str, contract_id: str, gas: dic
         lines.append(f"| {r.n} | {r.title} | {job} | {r.layer} | {r.expected} | {r.actual} | {'✅' if r.ok else '❌'} | {txs} |")
     m = g.money
     near = lambda y: f"{y / 1e24:.4f} NEAR"  # noqa: E731
+    if g.honest_jobs:
+        lines += ["", f"Job {g.honest_jobs[0]} was done honestly, so that a passed job could be attacked. It isn't counted below."]
     lines += [
         "",
         "## Money",
@@ -412,7 +489,7 @@ def write_report(path: Path, g: Gallery, run_at: str, contract_id: str, gas: dic
 
 # ---------------------------------------------------------------- live entry point
 def main() -> None:
-    from kavren_agents.common import AgentChain, ApiClient, load_env_file
+    from kavren_agents.common import AgentChain, ApiClient, StrangerChain, load_env_file
     from kavren_api.chain import NearChain, quiet_rpc_race_noise
     import logging
 
@@ -423,6 +500,7 @@ def main() -> None:
     ev = load_env_file(os.environ.get("EVALUATOR_KEY_FILE", "~/.kavren/v1/evaluator.env"))
     rpc = os.environ.get("NEAR_RPC_URL", "")
     contract = buyer["KAVREN_CONTRACT_ID"]
+    st = load_env_file(os.environ.get("STRANGER_KEY_FILE", "~/.kavren/v1/stranger.env"))
     api_url = os.environ.get("KAVREN_API_URL", "http://127.0.0.1:8000")
     owner = os.environ.get("BUYER_OWNER_ACCOUNT_ID") or buyer.get("BUYER_OWNER_ACCOUNT_ID", "")
     if not owner:
@@ -446,8 +524,7 @@ def main() -> None:
             if "error" in body:
                 time.sleep(3)
                 continue
-            st = body["result"]["status"]
-            return json.dumps(st["Failure"]) if "Failure" in st else None
+            return tx_failures(body["result"])
         return None
 
     def balance(acct: str) -> int:
@@ -462,7 +539,8 @@ def main() -> None:
     bal0 = {a: balance(a) for a in (b_id, p_id, e_id)}
     g = Gallery(owner_id=owner, buyer_id=b_id, buyer_chain=bc, buyer_api=ApiClient(api_url, b_id, buyer["BUYER_AGENT_FC_PRIVATE_KEY"]),
                 provider_id=p_id, provider_chain=pc, provider_api=ApiClient(api_url, p_id, prov["PROVIDER_FC_PRIVATE_KEY"]),
-                evaluator_chain=ec, wait=lambda: time.sleep(10), tx_failure=tx_failure)
+                evaluator_chain=ec, wait=lambda: time.sleep(10), tx_failure=tx_failure, balance=balance,
+                stranger=StrangerChain(rpc, contract, st["STRANGER_ACCOUNT_ID"], st["STRANGER_PRIVATE_KEY"]))
     run_at = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime())
     try:
         g.run()
