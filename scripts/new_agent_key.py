@@ -5,7 +5,7 @@
     python3 scripts/new_agent_key.py provider-agent
     python3 scripts/new_agent_key.py claude-buyer     (an outside agent using kavren-mcp)
 
-- The private key is written ONLY to ~/.kavren/<role>.env (outside the repo;
+- The private key is written ONLY to ~/.kavren/v1/<role>.env (outside the repo;
   folder mode 0700, file mode 0600). It is never printed.
 - The PUBLIC key is printed together with the exact PowerShell command that the
   account holder runs to attach it as a function-call key, limited to the KAVREN
@@ -22,15 +22,18 @@ from pathlib import Path
 import base58
 from nacl.signing import SigningKey
 
-CONTRACT = os.environ.get("KAVREN_CONTRACT_ID", "kavren.lahd-kavren.testnet")
+# the v1 hub; job accounts are created under it and need no keys
+CONTRACT = os.environ.get("KAVREN_CONTRACT_ID", "v1.lahd-kavren.testnet")
 PARENT = os.environ.get("KAVREN_PARENT_ACCOUNT", "lahd-kavren.testnet")
 
+NETWORK = "mainnet" if CONTRACT.endswith(".near") else "testnet"
+
 ROLES = {
-    "evaluator": ("EVALUATOR_ACCOUNT_ID", "EVALUATOR_FC_PRIVATE_KEY", ["submit_verdict", "reveal_canaries"]),
+    "evaluator": ("EVALUATOR_ACCOUNT_ID", "EVALUATOR_FC_PRIVATE_KEY", ["submit_verdict", "reveal_canaries", "sync_job"]),
     "buyer-agent": ("BUYER_AGENT_ACCOUNT_ID", "BUYER_AGENT_FC_PRIVATE_KEY", ["create_job", "refund_job"]),
     # an outside AI agent using the MCP tools: exactly the buyer agent's permissions
     "claude-buyer": ("BUYER_AGENT_ACCOUNT_ID", "BUYER_AGENT_FC_PRIVATE_KEY", ["create_job", "refund_job"]),
-    "provider-agent": ("PROVIDER_ACCOUNT_ID", "PROVIDER_FC_PRIVATE_KEY", ["submit_work", "withdraw"]),
+    "provider-agent": ("PROVIDER_ACCOUNT_ID", "PROVIDER_FC_PRIVATE_KEY", ["submit_work", "claim"]),
 }
 
 
@@ -41,8 +44,9 @@ def main() -> None:
     id_var, key_var, methods = ROLES[a.role]
     account = f"{a.role}.{PARENT}"
 
-    d = Path.home() / ".kavren"
-    d.mkdir(mode=0o700, exist_ok=True)
+    d = Path.home() / ".kavren" / "v1"
+    d.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(d.parent, 0o700)
     os.chmod(d, 0o700)
     out = d / f"{a.role}.env"
     if out.exists():
@@ -58,6 +62,8 @@ def main() -> None:
         f.write(f"{id_var}={account}\n{key_var}={secret}\nKAVREN_CONTRACT_ID={CONTRACT}\n")
         if a.role.endswith("buyer") or a.role == "buyer-agent":
             f.write(f"BUYER_OWNER_ACCOUNT_ID={PARENT}\n")
+        if a.role == "provider-agent":  # whose verdicts this provider will work under
+            f.write(f"ACCEPTED_EVALUATORS={os.environ.get('ACCEPTED_EVALUATORS', f'evaluator.{PARENT}')}\n")
 
     print(f"Private key saved to {out} (mode 0600). It was NOT printed.\n")
     print(f"Account : {account}")
@@ -66,7 +72,7 @@ def main() -> None:
     print("Run this in Windows PowerShell (your full-access key for the account signs it):\n")
     print(f"near account add-key {account} grant-function-call-access --allowance '0.25 NEAR' "
           f"--contract-account-id {CONTRACT} --function-names '{','.join(methods)}' "
-          f"use-manually-provided-public-key {public} network-config testnet sign-with-keychain send")
+          f"use-manually-provided-public-key {public} network-config {NETWORK} sign-with-keychain send")
 
 
 if __name__ == "__main__":

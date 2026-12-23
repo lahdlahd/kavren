@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 from sqlalchemy import (BigInteger, Boolean, Column, Integer, LargeBinary, MetaData, String, Table, Text,
-                        create_engine)
+                        create_engine, insert, select)
+from sqlalchemy.exc import IntegrityError
 
 metadata = MetaData()
 
@@ -84,6 +85,37 @@ provenance_checks = Table(
     Column("tries", Integer, nullable=False, default=0),
     Column("checked_at", BigInteger, nullable=False),
 )
+
+
+# Which contract this database belongs to. Job ids restart at 0 on every new contract, so a database
+# pointed at another one would mix up two different jobs with the same number.
+deployment = Table(
+    "deployment", metadata,
+    Column("contract_id", String(64), primary_key=True),
+)
+
+
+class WrongContract(RuntimeError):
+    pass
+
+
+def bind_contract(engine, contract_id: str) -> None:
+    """Tie an empty database to `contract_id`, or refuse one that already belongs to another."""
+    try:
+        _bind(engine, contract_id)
+    except IntegrityError:  # the API and the worker started together on an empty database
+        _bind(engine, contract_id)
+
+
+def _bind(engine, contract_id: str) -> None:
+    with engine.begin() as c:
+        rows = [r.contract_id for r in c.execute(select(deployment)).all()]
+        if rows == [contract_id]:
+            return
+        if rows or c.execute(select(jobs.c.job_id).limit(1)).first():
+            raise WrongContract(f"this database holds jobs of {rows[0] if rows else 'an earlier contract'}, not {contract_id}; "
+                                "set DATABASE_URL and STORAGE_DIR to new locations")
+        c.execute(insert(deployment).values(contract_id=contract_id))
 
 
 def make_engine(url: str):

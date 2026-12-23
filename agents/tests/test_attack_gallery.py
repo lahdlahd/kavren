@@ -36,7 +36,7 @@ def test_every_attack_is_stopped_and_the_cheater_is_never_paid(world):
     assert all(w["contract"].jobs[i]["status"] == "Refunded" for i in g.jobs)
     assert g.money["paid_to_provider"] == 0
     assert g.money["refunded"] == g.money["escrowed"] == 2 * 240 * 10**21
-    assert w["contract"].claimable.get(PROVIDER, 0) == 0
+    assert w["contract"].paid.get(PROVIDER, 0) == 0
     layers = {r.layer for r in results}
     assert {"API", "Contract", "Evaluator", "Evaluator (hidden canaries)", ag.ACCESS_KEY} <= layers
 

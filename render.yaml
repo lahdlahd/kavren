@@ -17,7 +17,7 @@ services:
     envVars:
       - key: EVALUATOR_ACCOUNT_ID
         value: evaluator.lahd-kavren.testnet
-      - key: EVALUATOR_FC_PRIVATE_KEY   # function-call key: submit_verdict + reveal_canaries only
+      - key: EVALUATOR_FC_PRIVATE_KEY   # function-call key: submit_verdict, reveal_canaries, sync_job only
         sync: false                     # entered by you in the dashboard, never stored in Git
       - key: AUTH_RECIPIENT
         value: kavren-api

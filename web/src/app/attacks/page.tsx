@@ -1,7 +1,10 @@
 import data from "@/generated/attacks.json";
 import type { AttackReport } from "@/lib/attacks.mjs";
+import { CONTRACT_ID } from "@/lib/config";
 
 const report = data as AttackReport;
+// Job numbers restart on every contract: only link to a proof page of the same contract.
+const sameContract = report.contractId === CONTRACT_ID;
 
 const NO_TX: Record<string, string> = {
   Access: "None: NEAR refused it before it reached the chain",
@@ -40,7 +43,7 @@ export default function AttacksPage() {
 
       <section className="section">
         <h2>Every attempt</h2>
-        <p className="muted small">Run {report.generatedAt} against <span className="mono">{report.contractId}</span>.</p>
+        <p className="muted small">Run {report.generatedAt} against <span className="mono">{report.contractId}</span>{!sameContract && ", KAVREN's earlier contract. This gallery hasn't been re-run on the current one yet"}.</p>
         <div className="table-wrap">
           <table>
             <thead><tr><th>#</th><th>Attempt</th><th>Stopped by</th><th>What happened</th><th>Proof</th></tr></thead>
@@ -48,7 +51,7 @@ export default function AttacksPage() {
               {report.rows.map((r) => (
                 <tr key={r.n}>
                   <td className="num">{r.n}</td>
-                  <td>{r.title}{r.job !== null && <> (<a href={`/job/?id=${r.job}`}>job {r.job}</a>)</>}</td>
+                  <td>{r.title}{r.job !== null && <> ({sameContract ? <a href={`/job/?id=${r.job}`}>job {r.job}</a> : <>job {r.job}</>})</>}</td>
                   <td>{r.layer}</td>
                   <td><span className="status" data-tone={r.ok ? "pass" : "fail"}>{r.ok ? "As promised" : "Not as promised"}</span><br /><span className="small">{r.actual}</span></td>
                   <td>{r.txs.length ? r.txs.map((t) => (<div key={t.hash}><a href={t.url}>{t.label}</a></div>)) : <span className="muted small">{NO_TX[r.layer.split(" ")[0]] ?? "No transaction"}</span>}</td>

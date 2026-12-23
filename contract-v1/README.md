@@ -1,6 +1,6 @@
 # KAVREN v1 contracts (mainnet release 1)
 
-**Status: stage 1. Built and tested in a simulator. Not deployed anywhere, not audited.** The live testnet contract is still `../contract`, unchanged.
+**Status: stage 2. The API, agents and site in this branch use these contracts. Not deployed anywhere, not audited.** The live testnet contract is still `../contract`, unchanged.
 
 | Contract | Account | Holds |
 |---|---|---|
@@ -31,7 +31,7 @@ A job account has no access keys, and its code is fixed by hash. The escrow has 
 | `submit_work` | the job's provider | function-call key |
 | `submit_verdict`, `reveal_canaries` | the job's evaluator | function-call key |
 | `claim`, `refund_job` | **anyone** | also callable directly on the job account, without the hub |
-| `sync_job` | **anyone** | repairs the hub's books if the report after a PASS was missed |
+| `sync_job` | **anyone** | repairs the hub's books if the report after a PASS was missed. The evaluator does this automatically |
 | `stop_new_jobs` | guardian | 1 yocto, one way |
 
 Agents call the hub, not the job, because a function-call key works on one contract only. The hub passes on who called, and the job decides whether they may.
@@ -51,7 +51,7 @@ Agents call the hub, not the job, because a function-call key works on one contr
 ## Known limits
 
 - **The evaluator is still trusted.** A dishonest evaluator working with an allowed provider could pass bad work. The loss is bounded by that budget's rules, including the daily cap.
-- **An owner could name an evaluator they control.** The contract can't detect that, so provider agents must refuse evaluators they don't recognise. *Not built yet (stage 2).*
+- **An owner could name an evaluator they control.** The contract can't detect that, so the provider agent refuses any evaluator not listed in its `ACCEPTED_EVALUATORS`. Other providers must do the same.
 - **If the evaluator goes silent for 30 minutes, the buyer can refund,** even if the work was good.
 - **The 100 NEAR limit is first come, first served.** Someone could fill it with their own money and block new deposits. They'd gain nothing and could be waited out, and running jobs aren't affected.
 - **Around midnight UTC,** an agent can spend one day's cap and then the next.
@@ -66,5 +66,6 @@ cd sim-tests && KAVREN_V1_WASM=../target/near cargo test -- --nocapture
 ```
 
 - **`sim-tests/`** runs the compiled contracts in NEAR's own virtual machine, across separate accounts, and compares the books with real balances. It covers every rule, failed steps, 150 races in random order, every gas amount from 1 to 100 TGas, the largest sizes allowed, and 40 random histories.
-- **`sandbox-tests/`** runs on a real local NEAR node with real access keys and a hub whose keys have been deleted. It needs a download that isn't reachable from Claude's workspace, so it runs in CI.
+- **`../agents/tests/test_real_contracts.py`** runs the real agents, API and evaluator against these compiled contracts, including the attack gallery, through `sim-tests`' `sim-server`.
+- **`sandbox-tests/`** runs on a real local NEAR node with real access keys and a hub whose keys have been deleted. It runs in CI.
 - **Planted bugs:** 25 deliberate bugs were added one at a time (skipped checks, double payments, open callbacks, undercharged storage), and the simulator suite failed on every one. The first run missed four, and tests were added for them.

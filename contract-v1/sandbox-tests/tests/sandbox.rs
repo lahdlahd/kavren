@@ -88,7 +88,7 @@ async fn setup() -> anyhow::Result<Env> {
     Ok(Env {
         agent_fc: fc(&worker, &agent, &id, &["create_job", "refund_job"]).await?,
         provider_fc: fc(&worker, &provider, &id, &["submit_work", "claim"]).await?,
-        evaluator_fc: fc(&worker, &evaluator, &id, &["submit_verdict", "reveal_canaries"]).await?,
+        evaluator_fc: fc(&worker, &evaluator, &id, &["submit_verdict", "reveal_canaries", "sync_job"]).await?,
         worker,
         hub: id,
         owner,

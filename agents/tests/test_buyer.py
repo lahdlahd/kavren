@@ -43,7 +43,7 @@ def fc_key(contract, account):
 
 
 def policy(**over):
-    p = {"max_per_job": str(2 * NEAR), "max_open_jobs": 2, "allowed_templates": ["contacts-v1"],
+    p = {"max_per_job": str(2 * NEAR), "max_per_day": str(5 * NEAR), "evaluator_id": EVALUATOR, "max_open_jobs": 2, "allowed_templates": ["contacts-v1"],
          "allowed_providers": [PROVIDER], "max_deadline_secs": 7 * 86400, "max_attempts": 3,
          "expires_at": Clock.t + 30 * 86400}
     p.update(over)
@@ -72,7 +72,7 @@ def world(tmp_path):
 def provider_does_work(w, job_id, good=True):
     """Stand-in for the provider agent: fetch work, clean (or not), submit on-chain, upload."""
     work = w["prov_api"].request("GET", f"/jobs/{job_id}/work").content
-    j = w["contract"].view("get_job", {"job_id": job_id})
+    j = w["contract"].get_job(job_id)
     out = clean(load_spec(j["spec_json"].encode()), work)
     if not good:
         out = b"\n".join(out.split(b"\n")[:4]) + b"\n"
@@ -307,6 +307,7 @@ def test_adoption_ignores_other_agents_and_finished_jobs(world):
     (w["agent"].inbox / "a.csv").write_bytes(INPUT)
     w["agent"].tick()
     w["contract"].jobs[0]["buyer_agent"] = "someone-else.testnet"
+    w["contract"].phase[0]["agent_id"] = "someone-else.testnet"
     restarted = BuyerAgent(BUYER, OWNER, w["agent"].chain, w["agent"].api,
                            w["agent"].inbox, w["agent"].outbox, w["clock"])
     restarted.state["jobs"].clear()
@@ -338,3 +339,49 @@ def test_rpc_race_noise_is_dropped_but_real_errors_are_kept():
     assert f.filter(rec("Task exception was never retrieved", ServerDisconnectedError("Server disconnected"))) is False
     assert f.filter(rec("Task exception was never retrieved", ValueError("real bug"))) is True
     assert f.filter(rec("something else broke", ServerDisconnectedError("x"))) is True
+
+
+# ---------------------------------------------------------------- v1 guards
+def test_daily_cap_makes_the_agent_wait_until_the_next_day(world):
+    w = world
+    w["contract"].budgets[(OWNER, BUYER)]["policy"]["max_per_day"] = str(240 * 10**21)
+    for n in ("a.csv", "b.csv"):
+        (w["agent"].inbox / n).write_bytes(INPUT)
+    ev = w["agent"].tick()
+    assert [e["action"] for e in ev[:2]] == ["hired", "wait"] and "daily spending cap" in ev[1]["reason"]
+    w["clock"].t += 86400
+    assert "hired" in [e["action"] for e in w["agent"].tick()]
+
+
+def test_agent_never_hires_under_an_evaluator_this_service_is_not(world):
+    w = world
+    w["contract"].budgets[(OWNER, BUYER)]["policy"]["evaluator_id"] = "someone.testnet"
+    (w["agent"].inbox / "x.csv").write_bytes(INPUT)
+    ev = w["agent"].tick()
+    assert ev[0]["action"] == "skip" and "someone.testnet" in ev[0]["reason"] and w["contract"].jobs == {}
+
+
+def test_a_file_whose_job_cannot_be_created_is_given_up_after_two_tries(world):
+    w = world
+    w["contract"].fail_create = 5
+    (w["agent"].inbox / "x.csv").write_bytes(INPUT)
+    assert w["agent"].tick()[0]["action"] == "wait"
+    assert w["agent"].tick()[0]["action"] == "skip"
+    assert w["agent"].tick() == [] and len(w["contract"].phase) == 2
+
+
+def test_a_state_file_from_another_contract_is_refused(world):
+    w = world
+    (w["agent"].inbox / "x.csv").write_bytes(INPUT)
+    w["agent"].tick()
+    chain = AgentChainFake(w["contract"], BUYER)
+    chain.contract_id = "v2.other.testnet"
+    with pytest.raises(SystemExit, match="belongs to"):
+        BuyerAgent(BUYER, OWNER, chain, w["agent"].api, w["agent"].inbox, w["agent"].outbox, w["clock"])
+
+
+def test_agents_refuse_an_api_that_serves_another_contract(world):
+    api = world["agent"].api
+    api.check_contract(CONTRACT)
+    with pytest.raises(SystemExit, match="KAVREN_API_URL"):
+        api.check_contract("kavren.lahd-kavren.testnet")

@@ -1,7 +1,7 @@
-"""In-memory stand-in for the KAVREN contract, mirroring its rules for the
-fields agents and the API use. The real contract is tested in contract/ and on
-a real sandbox node in CI; this fake only lets agents be tested end to end
-without a network."""
+"""In-memory stand-in for the v1 hub and its job accounts, mirroring their rules for the
+fields agents and the API use. It lets tests reach into the state. The real compiled
+contracts run behind the same agents and API in test_real_contracts.py, and on their own
+in contract-v1/."""
 from __future__ import annotations
 
 import base64
@@ -9,7 +9,7 @@ import json
 
 from kavren_core.canonical import sha256_hex
 
-CONTRACT = "kavren.lahd-kavren.testnet"
+CONTRACT = "v1.lahd-kavren.testnet"
 EVALUATOR = "evaluator.lahd-kavren.testnet"
 OWNER = "lahd-kavren.testnet"
 BUYER = "buyer-agent.lahd-kavren.testnet"
@@ -24,7 +24,11 @@ class Reject(Exception):
 class FakeContract:
     def __init__(self, clock):
         self.clock = clock
-        self.budgets, self.jobs, self.claimable, self.keys = {}, {}, {}, {}
+        self.budgets, self.jobs, self.paid, self.keys = {}, {}, {}, {}
+        self.phase = {}  # job_id -> the hub's phase
+        self.stopped = False
+        self.fail_create = self.fail_transfer = 0  # make the next N job creations / payments fail
+        self.lose_reports = 0
         self.tx = 0
 
     def _tx(self):
@@ -37,7 +41,8 @@ class FakeContract:
     # ---------------- owner (full key)
     def fund_budget(self, owner, agent, amount, policy):
         b = self.budgets.setdefault((owner, agent), {"owner_id": owner, "agent_id": agent, "balance": "0",
-                                                     "open_jobs": 0, "revoked": False, "policy": policy})
+                                                     "open_jobs": 0, "revoked": False, "spend_day": 0, "spent_today": "0",
+                                                     "policy": policy})
         b["policy"] = policy
         b["balance"] = str(int(b["balance"]) + amount)
 
@@ -56,13 +61,26 @@ class FakeContract:
             raise Reject("max_open_jobs reached")
         if args["template_id"] not in p["allowed_templates"] or args["provider_id"] not in p["allowed_providers"]:
             raise Reject("not allowed by policy")
+        if self.stopped:
+            raise Reject("new jobs are stopped")
+        today = self.now() // 86400
+        spent = (int(b["spent_today"]) if b["spend_day"] == today else 0) + amt
+        if spent > int(p["max_per_day"]):
+            raise Reject("max_per_day reached")
         if amt > int(p["max_per_job"]) or amt + 10**22 > int(b["balance"]):
             raise Reject("amount")
         if not (self.now() + 600 <= args["deadline"] <= self.now() + p["max_deadline_secs"]):
             raise Reject("deadline")
-        jid = len(self.jobs)
-        self.jobs[jid] = dict(job_id=jid, owner_id=args["owner_id"], buyer_agent=caller, provider_id=args["provider_id"],
-                              evaluator_id=EVALUATOR, amount=args["amount"], template_id=args["template_id"],
+        jid = len(self.phase)
+        if self.fail_create:  # the account couldn't be created: everything is back in the budget
+            self.fail_create -= 1
+            self.phase[jid] = dict(phase="NotCreated", owner_id=args["owner_id"], agent_id=caller,
+                                   provider_id=args["provider_id"], amount=args["amount"])
+            return None
+        self.phase[jid] = dict(phase="Active", owner_id=args["owner_id"], agent_id=caller,
+                               provider_id=args["provider_id"], amount=args["amount"])
+        self.jobs[jid] = dict(hub_id=CONTRACT, job_id=jid, owner_id=args["owner_id"], buyer_agent=caller, provider_id=args["provider_id"],
+                              evaluator_id=p["evaluator_id"], amount=args["amount"], template_id=args["template_id"],
                               spec_json=args["spec_json"], draft_id=args["draft_id"], input_hash=args["input_hash"],
                               work_hash=args["work_hash"], canary_commitment=args["canary_commitment"],
                               created_at=self.now(), deadline=args["deadline"], max_attempts=args["max_attempts"],
@@ -70,23 +88,36 @@ class FakeContract:
                               submitted_at=None, status="Open", verdicts=[], canaries_revealed=False)
         b["balance"] = str(int(b["balance"]) - amt - 10**22)
         b["open_jobs"] += 1
+        b.update(spend_day=today, spent_today=str(spent))
         return jid
 
+    def _active(self, job_id):
+        if job_id not in self.phase:
+            raise Reject("no such job")
+        if self.phase[job_id]["phase"] != "Active":
+            raise Reject("job not active")
+        return self.jobs[job_id]
+
     def _m_refund_job(self, caller, job_id):
-        j = self.jobs[job_id]
+        j = self._active(job_id)
         t = self.now()
         ok = (j["status"] == "Open" and (t >= j["deadline"] or j["attempts_used"] >= j["max_attempts"])) or \
              (j["status"] == "Submitted" and t >= j["submitted_at"] + j["eval_window_secs"])
         if not ok:
             raise Reject("no refund condition holds")
+        if self.fail_transfer:
+            self.fail_transfer -= 1
+            return False
         b = self.budgets[(j["owner_id"], j["buyer_agent"])]
         b["balance"] = str(int(b["balance"]) + int(j["amount"]))
         b["open_jobs"] -= 1
         j["status"] = "Refunded"
+        self.phase[job_id]["phase"] = "Refunded"
+        return True
 
     def _m_submit_work(self, caller, job_id, output_hash):
-        j = self.jobs[job_id]
-        # same checks, same order and same messages as contract/src/lib.rs
+        j = self._active(job_id)
+        # same checks, same order and same messages as contract-v1/job/src/lib.rs
         if caller != j["provider_id"]:
             raise Reject("only the job's provider")
         if j["status"] != "Open":
@@ -105,14 +136,32 @@ class FakeContract:
             raise Reject("Requires attached deposit of exactly 1 yoctoNEAR")
         raise Reject("only the owner")
 
-    def _m_withdraw(self, caller):
-        amt = self.claimable.pop(caller, 0)
-        if not amt:
-            raise Reject("nothing to withdraw")
-        return str(amt)
+    def _m_claim(self, caller, job_id):
+        j = self.jobs.get(job_id)
+        if j is None:
+            raise Reject("no such job")
+        if j["status"] != "Passed":
+            raise Reject("nothing to claim")
+        if self.fail_transfer:
+            self.fail_transfer -= 1
+            return False
+        j["status"] = "Paid"
+        self.paid[j["provider_id"]] = self.paid.get(j["provider_id"], 0) + int(j["amount"])
+        return True
+
+    def _m_sync_job(self, caller, job_id):
+        j = self._active(job_id)
+        if j["status"] in ("Passed", "Paying", "Paid"):
+            self._close(job_id)
+        return j["status"]
+
+    def _close(self, job_id):
+        self.phase[job_id]["phase"] = "Passed"
+        j = self.jobs[job_id]
+        self.budgets[(j["owner_id"], j["buyer_agent"])]["open_jobs"] -= 1
 
     def _m_submit_verdict(self, caller, job_id, seq, output_hash, verdict, report_hash):
-        j = self.jobs[job_id]
+        j = self._active(job_id)
         if caller != j["evaluator_id"]:
             raise Reject("only the job's evaluator")
         if j["status"] != "Submitted":
@@ -126,34 +175,52 @@ class FakeContract:
         j["verdicts"].append({"seq": seq, "verdict": verdict, "output_hash": output_hash, "report_hash": report_hash, "at": self.now()})
         if verdict == "PASS":
             j["status"] = "Passed"
-            self.claimable[j["provider_id"]] = self.claimable.get(j["provider_id"], 0) + int(j["amount"])
-            self.budgets[(j["owner_id"], j["buyer_agent"])]["open_jobs"] -= 1
+            if self.lose_reports:  # the job has its PASS, but the hub never hears of it
+                self.lose_reports -= 1
+                raise Reject("the job account refused the call")
+            self._close(job_id)
         else:
             j.update(status="Open", attempts_used=j["attempts_used"] + 1)
 
     def _m_reveal_canaries(self, caller, job_id, blob):
         j = self.jobs[job_id]
-        if caller != j["evaluator_id"] or j["status"] not in ("Passed", "Refunded") or j["canaries_revealed"]:
+        if caller != j["evaluator_id"] or j["status"] not in ("Passed", "Paying", "Paid", "Refunded") or j["canaries_revealed"]:
             raise Reject("reveal not allowed")
         if sha256_hex(base64.b64decode(blob)) != j["canary_commitment"]:
             raise Reject("reveal does not match commitment")
         j["canaries_revealed"] = True
 
-    # ---------------- views
+    # ---------------- views on the hub
     def view(self, method, args):
-        if method == "get_job":
-            return json.loads(json.dumps(self.jobs.get(args["job_id"])))
+        if method == "get_job_ref":
+            return self._ref(args["job_id"])
         if method == "get_budget":
             return json.loads(json.dumps(self.budgets.get((args["owner_id"], args["agent_id"]))))
         if method == "get_jobs_for_provider":
-            return [json.loads(json.dumps(j)) for j in self.jobs.values() if j["provider_id"] == args["provider_id"]]
-        if method == "get_claimable":
-            return str(self.claimable.get(args["account_id"], 0))
+            ids = [i for i, r in self.phase.items() if r["provider_id"] == args["provider_id"]]
+            start = args.get("from_index") or 0
+            return [self._ref(i) for i in ids[start:start + min(args.get("limit") or 50, 100)]]
+        if method == "is_stopped":
+            return self.stopped
+        if method == "get_job_count":
+            return len(self.phase)
         raise KeyError(method)
+
+    def _ref(self, job_id):
+        r = self.phase.get(job_id)
+        return {"job_id": job_id, "account_id": f"j{job_id}.{CONTRACT}", **r} if r else None
 
     # ---------------- the API's Chain protocol (the evaluator side)
     def get_job(self, job_id):
-        return self.view("get_job", {"job_id": job_id})
+        """The view on the job's own account."""
+        return json.loads(json.dumps(self.jobs.get(job_id)))
+
+    def get_job_ref(self, job_id):
+        return self._ref(job_id)
+
+    def sync_job(self, job_id):
+        self._m_sync_job(EVALUATOR, job_id)
+        return self._tx()
 
     def get_access_key_permission(self, account_id, public_key):
         return self.keys.get((account_id, public_key))
@@ -172,10 +239,13 @@ class AgentChainFake:
 
     def __init__(self, contract: FakeContract, account_id: str, methods: list[str] | None = None):
         # `methods`: the function-call key's allowlist (None = unrestricted, as in older tests)
-        self.c, self.account_id, self.methods = contract, account_id, methods
+        self.c, self.account_id, self.methods, self.contract_id = contract, account_id, methods, CONTRACT
 
     def view(self, method, args):
         return self.c.view(method, args)
+
+    def job(self, job_id):
+        return self.c.get_job(job_id)
 
     def call(self, method, args):
         if self.methods is not None and method not in self.methods:

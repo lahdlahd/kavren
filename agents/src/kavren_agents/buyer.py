@@ -5,14 +5,14 @@ Loop (no human per job):
   2. pick the single approved template whose columns match (owner policy decides
      which templates are allowed);
   3. check the on-chain budget policy: not revoked/expired, open-job room, price
-     within max_per_job and the available balance;
+     within max_per_job, today's spending cap and the available balance;
   4. pick an allowed provider; get a protocol draft from the API;
   5. create_job on-chain with the agent's function-call key; register it;
   6. monitor: refund when a refund condition holds; on PASS download the
      deliverable AND re-run the evaluation itself (kavren_core) against the
      on-chain hashes before accepting it; write a receipt to OUTBOX_DIR.
 
-Run: kavren-buyer  (reads ~/.kavren/buyer-agent.env plus the environment)
+Run: kavren-buyer  (reads ~/.kavren/v1/buyer-agent.env plus the environment)
 """
 from __future__ import annotations
 
@@ -24,16 +24,20 @@ import time
 from pathlib import Path
 from typing import Callable, Optional
 
+from kavren_api.chain import is_passed
 from kavren_core.canaries import InputError, read_input
 from kavren_core.canonical import load_canonical, sha256_hex
 from kavren_core.evaluator import evaluate
 from kavren_core.spec import load_spec
 from kavren_core.templates import get_template, select_template
 
+from .common import KEY_DIR, provider_refs
+
 log = logging.getLogger("kavren.buyer")
 
 DEFAULT_DEADLINE_SECS = 3600
 DEFAULT_ATTEMPTS = 3
+MAX_CREATE_FAILURES = 2  # stop retrying a file whose job account can't be created
 
 
 class BuyerAgent:
@@ -48,7 +52,18 @@ class BuyerAgent:
         self.state_path = self.outbox / "state.json"
         self.state = json.loads(self.state_path.read_text()) if self.state_path.exists() else {"jobs": {}}
         self.state.setdefault("pending", {})
+        self._bind_state(getattr(chain, "contract_id", None))
         self._reconciled = False
+
+    def _bind_state(self, contract_id: Optional[str]) -> None:
+        """Job ids restart at 0 on every new contract, so a state file belongs to one contract."""
+        have = self.state.get("contract_id")
+        if contract_id is None or have == contract_id:
+            return
+        if have or self.state["jobs"]:
+            raise SystemExit(f"{self.state_path} belongs to {have or 'an earlier contract'}, not {contract_id}. "
+                             "Use a new OUTBOX_DIR (or KAVREN_AGENT_STATE_DIR).")
+        self.state["contract_id"] = contract_id
 
     # ------------------------------------------------------------------ main loop
     def tick(self) -> list[dict]:
@@ -94,6 +109,9 @@ class BuyerAgent:
         price = int(draft["price_yocto"])
         if price != decision["price_yocto"]:
             return {"file": name, "action": "skip", "reason": "price mismatch between agent and protocol"}
+        if draft["evaluator_id"] != decision["evaluator_id"]:  # nobody would ever judge the work
+            return {"file": name, "action": "skip", "reason": f"the owner's rules name evaluator {decision['evaluator_id']}, "
+                    f"but this KAVREN service judges as {draft['evaluator_id']}"}
         args = {"args": {
             "owner_id": self.owner_id, "provider_id": decision["provider_id"], "amount": str(price),
             "template_id": draft["template_id"], "spec_json": draft["spec_json"], "draft_id": draft["draft_id"],
@@ -108,6 +126,9 @@ class BuyerAgent:
             "draft_id": draft["draft_id"], "provider_id": decision["provider_id"], "at": int(self.clock())}
         self._save()
         res = self.chain.call("create_job", args)
+        if res["value"] is None:
+            return self._not_created(name, res["tx"])
+        self.state.get("not_created", {}).pop(name, None)
         job_id = int(res["value"])
         self._track(job_id, name, draft["draft_id"], str(price), create_tx=res["tx"])
         self.state["pending"].pop(name, None)
@@ -120,14 +141,33 @@ class BuyerAgent:
         log.info("hired: %s", out)
         return out
 
+    def _not_created(self, name: str, tx: str) -> dict:
+        """The contract couldn't create the job's account and put the money back in the budget."""
+        self.state["pending"].pop(name, None)
+        fails = self.state.setdefault("not_created", {})
+        fails[name] = fails.get(name, 0) + 1
+        retry = fails[name] < MAX_CREATE_FAILURES
+        if not retry:
+            fails.pop(name)
+        self._save()
+        return {"file": name, "action": "wait" if retry else "skip", "tx": tx,
+                "reason": "the job's account couldn't be created; the money is back in the budget"}
+
     def _recover_pending(self, name: str, on_found: Optional[Callable[[], None]] = None) -> Optional[dict]:
         """A previous hire for this file may have reached the chain even though the call
         raised. Look for it before hiring again."""
         p = self.state.get("pending", {}).get(name)
         if not p:
             return None
-        for j in self._provider_jobs(p["provider_id"]):
-            if j["draft_id"] == p["draft_id"] and j["buyer_agent"] == self.account_id:
+        for ref in reversed(provider_refs(self.chain, p["provider_id"])):  # newest first
+            if ref["agent_id"] != self.account_id or ref["phase"] == "NotCreated":
+                continue
+            j = self.chain.job(ref["job_id"])
+            if j is None:  # still being created, or not visible on this node yet
+                continue
+            if j["created_at"] < p["at"] - 600:
+                break  # older than the hire we're looking for
+            if j["draft_id"] == p["draft_id"]:
                 self._track(j["job_id"], name, p["draft_id"], j["amount"])
                 self.state["pending"].pop(name)
                 if on_found:
@@ -147,23 +187,16 @@ class BuyerAgent:
             return []
         out = []
         for prov in budget["policy"]["allowed_providers"]:
-            for j in self._provider_jobs(prov):
-                if (j["buyer_agent"] == self.account_id and j["owner_id"] == self.owner_id
-                        and str(j["job_id"]) not in self.state["jobs"] and j["status"] in ("Open", "Submitted")):
+            for ref in provider_refs(self.chain, prov):
+                if (ref["agent_id"] != self.account_id or ref["owner_id"] != self.owner_id or ref["phase"] != "Active"
+                        or str(ref["job_id"]) in self.state["jobs"]):
+                    continue
+                j = self.chain.job(ref["job_id"])
+                if j and j["status"] in ("Open", "Submitted"):
                     self._track(j["job_id"], "adopted.csv", j["draft_id"], j["amount"], adopted=True)
                     self._register(j["job_id"])
                     out.append({"job_id": j["job_id"], "action": "adopted", "status": j["status"]})
         return out
-
-    def _provider_jobs(self, provider_id: str) -> list[dict]:
-        jobs, start = [], 0
-        while True:
-            page = self.chain.view("get_jobs_for_provider",
-                                   {"provider_id": provider_id, "from_index": start, "limit": 100})
-            jobs.extend(page)
-            if len(page) < 100:
-                return jobs
-            start += 100
 
     def _track(self, job_id: int, file: str, draft_id: str, price: str, **extra) -> None:
         self.state["jobs"][str(job_id)] = {"file": file, "draft_id": draft_id, "status": "Open",
@@ -193,6 +226,8 @@ class BuyerAgent:
             return {"file": name, "action": "skip", "reason": "agent revoked by the owner"}
         if now >= p["expires_at"]:
             return {"file": name, "action": "skip", "reason": "budget expired"}
+        if self.chain.view("is_stopped", {}):
+            return {"file": name, "action": "skip", "reason": "KAVREN has stopped taking new jobs on this contract"}
         if budget["open_jobs"] >= p["max_open_jobs"]:
             return {"file": name, "action": "wait", "reason": "max open jobs reached"}
         try:
@@ -202,13 +237,16 @@ class BuyerAgent:
         price = get_template(template_id).price_yocto(rows)
         if price > int(p["max_per_job"]):
             return {"file": name, "action": "skip", "reason": "price exceeds the owner's max_per_job"}
+        spent = int(budget["spent_today"]) if budget["spend_day"] == now // 86400 else 0
+        if spent + price > int(p["max_per_day"]):
+            return {"file": name, "action": "wait", "reason": "the owner's daily spending cap is reached; it resets at midnight UTC"}
         # leave a margin for the job's storage cost, which the contract also charges
         if price + 10**23 > int(budget["balance"]):
             return {"file": name, "action": "skip", "reason": "insufficient budget"}
         if not p["allowed_providers"]:
             return {"file": name, "action": "skip", "reason": "no provider allowed"}
         return {"file": name, "action": "hire", "template_id": template_id, "price_yocto": price,
-                "provider_id": p["allowed_providers"][0],
+                "provider_id": p["allowed_providers"][0], "evaluator_id": p["evaluator_id"],
                 "max_attempts": min(DEFAULT_ATTEMPTS, p["max_attempts"])}
 
     # ------------------------------------------------------------------ monitoring
@@ -218,7 +256,9 @@ class BuyerAgent:
             return None
         if not st.get("registered", True):
             self._register(job_id)
-        j = self.chain.view("get_job", {"job_id": job_id})
+        j = self.chain.job(job_id)
+        if j is None:  # this node doesn't see the job's account yet
+            return None
         st["status"] = j["status"]
         now = int(self.clock())
         if j["status"] == "Open" and (now >= j["deadline"] or j["attempts_used"] >= j["max_attempts"]):
@@ -229,12 +269,15 @@ class BuyerAgent:
             st["done"] = True
             self._receipt(_out(job_id, st), {"job_id": job_id, "result": "refunded", "job": _summ(j)})
             return {"job_id": job_id, "action": "closed", "result": "refunded"}
-        if j["status"] == "Passed":
+        if is_passed(j["status"]):
             return self._accept(job_id, st, j)
         return None
 
     def _refund(self, job_id: int, st: dict, why: str) -> dict:
         res = self.chain.call("refund_job", {"job_id": job_id})
+        if res["value"] is not True:  # the transfer bounced: the job is as it was, so try again later
+            return {"job_id": job_id, "action": "refund_failed", "reason": "the refund didn't go through; it can be repeated",
+                    "tx": res["tx"]}
         st.update(status="Refunded", refund_tx=res["tx"], done=True)
         self._receipt(_out(job_id, st), {"job_id": job_id, "result": "refunded", "reason": why, "tx": res["tx"]})
         return {"job_id": job_id, "action": "refunded", "reason": why, "tx": res["tx"]}
@@ -298,10 +341,11 @@ def main() -> None:
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     quiet_rpc_race_noise()
-    env = {**load_env_file(os.environ.get("BUYER_KEY_FILE", "~/.kavren/buyer-agent.env")), **os.environ}
+    env = {**load_env_file(os.environ.get("BUYER_KEY_FILE", f"{KEY_DIR}/buyer-agent.env")), **os.environ}
     acct, key = env["BUYER_AGENT_ACCOUNT_ID"], env["BUYER_AGENT_FC_PRIVATE_KEY"]
     chain = AgentChain(env.get("NEAR_RPC_URL", ""), env["KAVREN_CONTRACT_ID"], acct, key)
     api = ApiClient(env.get("KAVREN_API_URL", "https://kavren.onrender.com"), acct, key)
+    api.check_contract(env["KAVREN_CONTRACT_ID"])
     agent = BuyerAgent(acct, env["BUYER_OWNER_ACCOUNT_ID"], chain, api,
                        Path(env.get("INBOX_DIR", "./inbox")).expanduser(), Path(env.get("OUTBOX_DIR", "./outbox")).expanduser())
     log.info("buyer agent %s for owner %s watching %s", acct, agent.owner_id, agent.inbox)

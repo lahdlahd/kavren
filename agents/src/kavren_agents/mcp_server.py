@@ -13,12 +13,12 @@ key file. The key never leaves the machine.
     kavren-mcp        (stdio; configure it in Claude Desktop, Claude Code or any MCP client)
 
 Settings (environment):
-    KAVREN_AGENT_KEY_FILE  key file, default ~/.kavren/claude-buyer.env, containing
+    KAVREN_AGENT_KEY_FILE  key file, default ~/.kavren/v1/claude-buyer.env, containing
                            BUYER_AGENT_ACCOUNT_ID, BUYER_AGENT_FC_PRIVATE_KEY,
                            KAVREN_CONTRACT_ID, BUYER_OWNER_ACCOUNT_ID
     KAVREN_API_URL         default https://kavren.onrender.com
     KAVREN_WEB_URL         proof pages, default = KAVREN_API_URL
-    KAVREN_AGENT_STATE_DIR job state and accepted files, default ~/.kavren-state/<account>
+    KAVREN_AGENT_STATE_DIR job state and accepted files, default ~/.kavren-state/<contract>/<account>
 """
 from __future__ import annotations
 
@@ -32,7 +32,10 @@ import time
 from pathlib import Path
 from typing import Optional
 
+from kavren_api.chain import is_passed
+
 from .buyer import BuyerAgent, _out
+from .common import KEY_DIR
 
 log = logging.getLogger("kavren.mcp")
 
@@ -87,9 +90,10 @@ class BuyerTools:
         return {
             "agent": self.a.account_id, "owner": self.a.owner_id, "funded": True,
             "balance_near": _near(b["balance"]), "jobs_running": b["open_jobs"], "revoked": b["revoked"],
+            "spent_today_near": _near(b["spent_today"] if b["spend_day"] == int(self.a.clock()) // 86400 else 0),
             "rules": {
-                "max_per_job_near": _near(p["max_per_job"]), "max_jobs_at_once": p["max_open_jobs"],
-                "allowed_providers": p["allowed_providers"], "allowed_job_types": p["allowed_templates"],
+                "max_per_job_near": _near(p["max_per_job"]), "max_per_day_near": _near(p["max_per_day"]), "max_jobs_at_once": p["max_open_jobs"],
+                "allowed_providers": p["allowed_providers"], "evaluator": p["evaluator_id"], "allowed_job_types": p["allowed_templates"],
                 "max_attempts": p["max_attempts"],
                 "expires_at": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(p["expires_at"])),
             },
@@ -130,14 +134,14 @@ class BuyerTools:
         if st and not st.get("registered", True):
             self.a._register(job_id)
             self.a._save()
-        j = self.a.chain.view("get_job", {"job_id": job_id})
+        j = self.a.chain.job(job_id)
         if not j:
             return {"job_id": job_id, "exists": False}
         mine = j["buyer_agent"] == self.a.account_id
         now = int(self.a.clock())
         refundable = ((j["status"] == "Open" and (now >= j["deadline"] or j["attempts_used"] >= j["max_attempts"]))
                       or (j["status"] == "Submitted" and now >= j["submitted_at"] + j["eval_window_secs"]))
-        if j["status"] == "Passed":
+        if is_passed(j["status"]):
             nxt = ("Call kavren_accept: it re-checks the work independently before accepting it."
                    if not (st or {}).get("done") else "Already accepted.")
         elif refundable:
@@ -146,23 +150,25 @@ class BuyerTools:
             nxt = (f"The evaluator is judging submission {j['submission_seq']}; it has "
                    f"{max(0, j['submitted_at'] + j['eval_window_secs'] - now) // 60} minutes. Check again shortly.")
         elif j["status"] == "Open":
-            nxt = (f"Waiting for the provider ({j['attempts_used']} of {j['max_attempts']} attempts used). "
+            nxt = (f"Waiting for the provider ({j['attempts_used']} of {j['max_attempts']} attempts failed so far). "
                    "Check again in a minute or two.")
+        elif j["status"] == "Refunding":
+            nxt = "The refund is on its way. Check again in a minute."
         else:
             nxt = "Final: refunded to the owner's budget."
         return {
             "job_id": job_id, "exists": True, "created_by_this_agent": mine, "status": j["status"],
             "price_near": _near(j["amount"]), "provider": j["provider_id"],
-            "attempts_used": j["attempts_used"], "max_attempts": j["max_attempts"],
+            "failed_attempts": j["attempts_used"], "max_attempts": j["max_attempts"],
             "verdicts": [{"submission": v["seq"], "verdict": v["verdict"]} for v in j["verdicts"]],
             "refundable_now": refundable, "next_step": nxt, "proof_page": self._proof(job_id),
         }
 
     def accept(self, job_id: int) -> dict:
-        j = self.a.chain.view("get_job", {"job_id": job_id})
+        j = self.a.chain.job(job_id)
         if not j or j["buyer_agent"] != self.a.account_id:
             return {"accepted": False, "reason": "not a job created by this agent"}
-        if j["status"] != "Passed":
+        if not is_passed(j["status"]):
             return {"accepted": False, "reason": f"job is {j['status']}, not Passed"}
         st = self._adopt(j)
         if st.get("done") and st.get("verified"):
@@ -183,11 +189,17 @@ class BuyerTools:
         path = self.a.outbox / f"{_out(job_id, st)}.cleaned.csv"
         rows = list(csv.reader(io.StringIO(path.read_text()))) if path.exists() else []
         return {"accepted": True, "already_accepted": already, "independent_checks": checks,
-                "payment": (f"The {_near(j['amount'])} NEAR escrow was released to the provider when the PASS "
-                            "landed on-chain. It is claimable by the provider, who collects it with withdraw; "
-                            "accepting does not move money."),
+                "payment": self._payment(j),
                 "cleaned_file": str(path), "rows": max(0, len(rows) - 1), "preview": rows[:6],
                 "proof_page": self._proof(job_id)}
+
+    @staticmethod
+    def _payment(j: dict) -> str:
+        amount = f"The {_near(j['amount'])} NEAR"
+        if j["status"] == "Paid":
+            return f"{amount} payment has reached the provider's account. Accepting does not move money."
+        return (f"{amount} escrow was released to the provider when the PASS landed on-chain. It is claimable by the "
+                "provider, and not confirmed as paid yet; accepting does not move money.")
 
     def refund(self, job_id: int) -> dict:
         s = self.job_status(job_id)
@@ -195,10 +207,12 @@ class BuyerTools:
             return {"refunded": False, "reason": "not a job created by this agent"}
         if not s["refundable_now"]:
             return {"refunded": False, "reason": f"no refund condition holds yet ({s['status']}). {s['next_step']}"}
-        j = self.a.chain.view("get_job", {"job_id": job_id})
+        j = self.a.chain.job(job_id)
         st = self._adopt(j)
         ev = self.a._refund(job_id, st, "requested by the agent")
         self.a._save()
+        if ev["action"] != "refunded":
+            return {"refunded": False, "retry_later": True, "reason": ev["reason"]}
         return {"refunded": True, "amount_near": _near(j["amount"]), "refund_tx": ev["tx"],
                 "proof_page": self._proof(job_id)}
 
@@ -210,23 +224,23 @@ class BuyerTools:
 
 
 INSTRUCTIONS = """KAVREN lets you hire another AI agent and pay only for work that passes verification.
-Your owner has funded a budget and set rules on-chain (NEAR testnet); you act within them.
+Your owner has funded a budget and set rules on-chain (NEAR {network}); you act within them.
 Typical flow: kavren_budget -> kavren_quote -> kavren_hire -> kavren_job_status (repeat every
 minute or two) -> kavren_accept when the job has Passed, or kavren_refund when it says refundable.
 Supported job type today: cleaning contact lists (CSV with full_name,email,signup_date)."""
 
 
-def build_server(tools: BuyerTools):
+def build_server(tools: BuyerTools, network: str = "testnet"):
     from mcp.server.mcpserver import MCPServer
     from mcp.types import ToolAnnotations
 
-    s = MCPServer(name="kavren", instructions=INSTRUCTIONS, version="0.1.0")
+    s = MCPServer(name="kavren", instructions=INSTRUCTIONS.format(network=network), version="1.0.0")
     ro = ToolAnnotations(read_only_hint=True, open_world_hint=True)
     spend = ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=True)
 
     @s.tool(name="kavren_budget", annotations=ro,
             description="Show this agent's budget on KAVREN: balance, jobs running, and the owner's rules "
-                        "(max price per job, allowed providers and job types, expiry).")
+                        "(max price per job and per day, allowed providers and job types, evaluator, expiry).")
     def kavren_budget() -> dict:
         return tools.budget()
 
@@ -269,12 +283,14 @@ def make_tools() -> BuyerTools:
     from .common import AgentChain, ApiClient, load_env_file
 
     quiet_rpc_race_noise()
-    env = {**load_env_file(os.environ.get("KAVREN_AGENT_KEY_FILE", "~/.kavren/claude-buyer.env")), **os.environ}
+    env = {**load_env_file(os.environ.get("KAVREN_AGENT_KEY_FILE", f"{KEY_DIR}/claude-buyer.env")), **os.environ}
     acct, key = env["BUYER_AGENT_ACCOUNT_ID"], env["BUYER_AGENT_FC_PRIVATE_KEY"]
     api_url = env.get("KAVREN_API_URL") or DEFAULT_API
-    state = Path(env.get("KAVREN_AGENT_STATE_DIR") or Path.home() / ".kavren-state" / acct).expanduser()
+    state = Path(env.get("KAVREN_AGENT_STATE_DIR") or Path.home() / ".kavren-state" / env["KAVREN_CONTRACT_ID"] / acct).expanduser()
+    api = ApiClient(api_url, acct, key)
+    api.check_contract(env["KAVREN_CONTRACT_ID"])
     agent = BuyerAgent(acct, env["BUYER_OWNER_ACCOUNT_ID"], AgentChain(env.get("NEAR_RPC_URL", ""),
-                       env["KAVREN_CONTRACT_ID"], acct, key), ApiClient(api_url, acct, key),
+                       env["KAVREN_CONTRACT_ID"], acct, key), api,
                        state / "inbox-unused", state / "outbox")
     return BuyerTools(agent, env.get("KAVREN_WEB_URL") or api_url)
 
@@ -282,7 +298,9 @@ def make_tools() -> BuyerTools:
 def main() -> None:
     # stdout carries the MCP protocol: all logging goes to stderr
     logging.basicConfig(level=logging.WARNING, stream=sys.stderr, format="%(asctime)s %(name)s %(message)s")
-    build_server(make_tools()).run("stdio")
+    tools = make_tools()
+    mainnet = tools.a.chain.contract_id.endswith(".near")
+    build_server(tools, "mainnet" if mainnet else "testnet").run("stdio")
 
 
 if __name__ == "__main__":

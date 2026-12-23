@@ -11,9 +11,9 @@ COPY web/ ./
 COPY docs/ATTACKS.md /src/docs/ATTACKS.md
 # Public values compiled into the site (same as web/.env.example; never keys)
 ENV NEXT_TELEMETRY_DISABLED=1 \
-    NEXT_PUBLIC_NETWORK=testnet \
-    NEXT_PUBLIC_CONTRACT_ID=kavren.lahd-kavren.testnet \
+    NEXT_PUBLIC_CONTRACT_ID=v1.lahd-kavren.testnet \
     NEXT_PUBLIC_DEFAULT_AGENT=buyer-agent.lahd-kavren.testnet \
+    NEXT_PUBLIC_EVALUATOR=evaluator.lahd-kavren.testnet \
     NEXT_PUBLIC_API_URL=same-origin \
     NEXT_PUBLIC_RPC_URLS=
 RUN npm test && npm run build
@@ -28,6 +28,7 @@ COPY agents/ agents/
 # agents without its own deps: the evaluator only re-runs its deterministic cleaning code (attest.py)
 RUN pip install ./kavren_core ./api && pip install --no-deps ./agents
 COPY --from=web /src/web/out /app/web
+# A database belongs to one contract: the API refuses to start on another contract's disk.
 # Everything that must survive restarts lives on the persistent disk at /var/data
 ENV WEB_DIR=/app/web \
     HOST=0.0.0.0 \
@@ -36,6 +37,6 @@ ENV WEB_DIR=/app/web \
     STORAGE_DIR=/var/data/files \
     BACKUP_DIR=/var/data/backups \
     FILE_RETENTION_DAYS=7 \
-    KAVREN_CONTRACT_ID=kavren.lahd-kavren.testnet
+    KAVREN_CONTRACT_ID=v1.lahd-kavren.testnet
 EXPOSE 10000
 CMD ["python", "-m", "kavren_api.supervise"]

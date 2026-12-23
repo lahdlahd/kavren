@@ -11,7 +11,7 @@ import httpx
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
-from fake_contract import BUYER, NEAR, OWNER, PROVIDER, AgentChainFake  # noqa: E402
+from fake_contract import BUYER, EVALUATOR, NEAR, OWNER, PROVIDER, AgentChainFake  # noqa: E402
 from reference_cleaner import clean  # noqa: E402
 from test_buyer import INPUT, world  # noqa: E402,F401  (fixture)
 
@@ -49,7 +49,7 @@ def hire(w):
 
 
 def provider(w, planner):
-    return ProviderAgent(PROVIDER, AgentChainFake(w["contract"], PROVIDER), w["prov_api"], planner, w["clock"],
+    return ProviderAgent(PROVIDER, AgentChainFake(w["contract"], PROVIDER), w["prov_api"], planner, [EVALUATOR], w["clock"],
                          state_dir=w["tmp"] / "provider-state")
 
 
@@ -65,8 +65,9 @@ def test_lazy_first_plan_is_caught_locally_and_revised_before_spending_an_attemp
     w["svc"].process_pending()
     assert w["contract"].jobs[jid]["status"] == "Passed"  # canaries handled correctly too
     ev = p.tick()
-    assert ev == [{"action": "withdrew", "amount_yocto": str(240 * 10**21), "tx": ev[0]["tx"]}]
-    assert w["contract"].claimable.get(PROVIDER, 0) == 0
+    assert ev == [{"job_id": jid, "action": "paid", "amount_yocto": str(240 * 10**21), "tx": ev[0]["tx"]}]
+    assert w["contract"].paid[PROVIDER] == 240 * 10**21
+    assert p.tick() == []  # paid once
     # and the buyer accepts it after its own independent re-run
     assert w["agent"].tick()[0]["action"] == "accepted"
 
@@ -487,3 +488,53 @@ def test_attested_planner_keeps_evidence_and_falls_back_to_streaming():
                        http=httpx.Client(transport=httpx.MockTransport(streamed), base_url="https://x"))
     assert pl.plan(spec, work)[0] == {"rejects": [], "merges": []}
     assert pl.last_evidence is None and pl.last_completion_id == "s-1"  # answered, but unverifiable
+
+
+# ---------------------------------------------------------------- v1: evaluators, payment, cursor
+def test_an_unknown_evaluator_is_refused_before_any_work(world):
+    w = world
+    jid = hire(w)
+    w["contract"].jobs[jid]["evaluator_id"] = "owner-alt.testnet"
+    pl = Scripted()
+    p = provider(w, pl)
+    ev = p.tick()
+    assert ev == [{"job_id": jid, "action": "refused", "reason": "unknown evaluator owner-alt.testnet"}]
+    assert pl.calls == [] and p.tick() == []
+
+
+def _passed(w, p):
+    jid = hire(w)
+    p.tick()
+    w["svc"].process_pending()
+    return jid
+
+
+def test_a_payment_that_bounces_is_claimed_again_later_not_in_a_loop(world):
+    w = world
+    p = provider(w, Scripted())
+    jid = _passed(w, p)
+    w["contract"].fail_transfer = 1
+    assert p.tick()[0]["action"] == "claim_failed"
+    assert p.tick() == []  # waits before spending gas again
+    w["clock"].t += 600
+    assert p.tick()[0]["action"] == "paid" and w["contract"].jobs[jid]["status"] == "Paid"
+
+
+def test_a_payment_someone_else_triggered_is_recognised(world):
+    w = world
+    p = provider(w, Scripted())
+    jid = _passed(w, p)
+    w["contract"].call_as("anyone.testnet", "claim", {"job_id": jid})
+    assert p.tick() == [] and p.cursor == 1 and w["contract"].paid[PROVIDER] == 240 * 10**21
+
+
+def test_finished_jobs_are_never_read_again(world):
+    w = world
+    p = provider(w, Scripted())
+    for _ in range(2):
+        _passed(w, p)
+        p.tick()
+    reads = []
+    p.chain.job = lambda i: reads.append(i)
+    p.tick()
+    assert p.cursor == 2 and reads == []

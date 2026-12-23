@@ -32,7 +32,7 @@ def main() -> None:
     from kavren_api.chain import quiet_rpc_race_noise
 
     quiet_rpc_race_noise()
-    buyer = load_env_file("~/.kavren/buyer-agent.env")
+    buyer = load_env_file("~/.kavren/v1/buyer-agent.env")
     contract = buyer["KAVREN_CONTRACT_ID"]
     owner = os.environ.get("BUYER_OWNER_ACCOUNT_ID") or sys.exit("set BUYER_OWNER_ACCOUNT_ID")
     agent = buyer["BUYER_AGENT_ACCOUNT_ID"]

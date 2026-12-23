@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import logging
 import os
 from pathlib import Path
 from typing import Optional
@@ -11,7 +12,12 @@ from typing import Optional
 import httpx
 
 from kavren_api import nep413
-from kavren_api.chain import NearChain
+from kavren_api.chain import NearChain, failure_text
+
+# Keys for the v1 contracts live apart from the earlier testnet contract's keys: a function-call
+# key works on one contract only.
+KEY_DIR = "~/.kavren/v1"
+log = logging.getLogger("kavren.agents")
 
 
 def load_env_file(path: str | Path) -> dict[str, str]:
@@ -70,6 +76,17 @@ class ApiClient:
             r = self.request(method, url, **kw)
         return r
 
+    def check_contract(self, contract_id: str) -> None:
+        """Refuse to start against an API that serves a different contract."""
+        try:  # /health answers 503 while the evaluator worker is down; the body is still valid
+            served = self.http.get("/health").json().get("contract_id")
+        except (httpx.HTTPError, ValueError) as e:  # unreachable now: calls are retried later, and login still checks the key
+            log.warning("couldn't check which contract the API serves: %s", e)
+            return
+        if served != contract_id:
+            raise SystemExit(f"the KAVREN API at {self.http.base_url} serves {served}, but this agent's key is for "
+                             f"{contract_id}. Set KAVREN_API_URL to the right API.")
+
     def public(self, method: str, url: str, **kw) -> httpx.Response:
         return self.http.request(method, url, **kw)
 
@@ -90,6 +107,17 @@ class ChainCallError(RuntimeError):
         self.method, self.detail, self.tx = method, detail, tx
 
 
+def provider_refs(chain, provider_id: str, start: int = 0) -> list[dict]:
+    """The hub's index of a provider's jobs, oldest first, from position `start`."""
+    refs = []
+    while True:
+        page = chain.view("get_jobs_for_provider",
+                          {"provider_id": provider_id, "from_index": start + len(refs), "limit": 100})
+        refs.extend(page)
+        if len(page) < 100:
+            return refs
+
+
 class AgentChain:
     """Views over RPC; writes signed with the agent's FUNCTION-CALL key (no deposit possible)."""
 
@@ -101,7 +129,12 @@ class AgentChain:
         self.account_id, self.private_key = account_id, private_key
 
     def view(self, method: str, args: dict):
+        """A view on the hub."""
         return self.views.view(method, args)
+
+    def job(self, job_id: int) -> Optional[dict]:
+        """The job's own record, read from the job's account."""
+        return self.views.get_job(job_id)
 
     def call(self, method: str, args: dict):
         from py_near.account import Account
@@ -117,7 +150,7 @@ class AgentChain:
                 await acc.shutdown()
             status = getattr(r, "status", {})
             if not (isinstance(status, dict) and "SuccessValue" in status):
-                raise ChainCallError(method, json.dumps(status), r.transaction.hash)
+                raise ChainCallError(method, failure_text(r), r.transaction.hash)
             raw = base64.b64decode(status["SuccessValue"] or "")
             return {"tx": r.transaction.hash, "value": json.loads(raw) if raw else None}
 

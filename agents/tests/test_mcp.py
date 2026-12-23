@@ -43,7 +43,7 @@ def test_budget_shows_owner_rules_or_says_unfunded(world):
     world["contract"].fund_budget(OWNER, CLAUDE, 2 * NEAR, policy())
     b = t.budget()
     assert b["funded"] and b["balance_near"] == "2" and b["rules"]["allowed_providers"] == [PROVIDER]
-    assert b["rules"]["max_per_job_near"] == "2" and b["jobs_running"] == 0
+    assert b["rules"]["max_per_job_near"] == "2" and b["rules"]["max_per_day_near"] == "5" and b["spent_today_near"] == "0" and b["jobs_running"] == 0
 
 
 def test_quote_prices_without_spending(world):
@@ -74,7 +74,7 @@ def test_outside_agent_hires_waits_verifies_and_accepts(world):
 
     a = t.accept(jid)
     assert a["accepted"] and all(a["independent_checks"].values())
-    assert "claimable" in a["payment"] and "withdraw" in a["payment"]  # never claims the provider was paid
+    assert "claimable" in a["payment"] and "not confirmed as paid" in a["payment"]  # never claims the provider was paid
     assert a["rows"] > 0 and a["preview"][0] == ["full_name", "email", "signup_date"]
     assert Path(a["cleaned_file"]).read_text().startswith("full_name,email,signup_date\n")
     assert t.accept(jid)["already_accepted"] is True
@@ -178,3 +178,32 @@ def test_tools_work_through_a_real_mcp_client(world):
     import json
     assert not res.is_error and json.loads(res.content[0].text)["price_near"] == "0.24"
     assert json.loads(bud.content[0].text)["funded"] is True
+
+
+def test_payment_is_called_paid_only_when_the_contract_says_so(world):
+    w = world
+    t = tools_for(w)
+    jid = t.hire(csv_text=INPUT.decode())["job_id"]
+    provider_does_work(w, jid, good=True)
+    w["svc"].process_pending()
+    assert "not confirmed as paid" in t.accept(jid)["payment"]
+    w["contract"].call_as(PROVIDER, "claim", {"job_id": jid})
+    assert t.job_status(jid)["status"] == "Paid" and t.job_status(jid)["next_step"] == "Already accepted."
+    assert "has reached the provider's account" in t.accept(jid)["payment"]
+
+
+def test_a_refund_that_bounces_is_reported_and_can_be_repeated(world):
+    w = world
+    t = tools_for(w)
+    jid = t.hire(csv_text=INPUT.decode())["job_id"]
+    w["clock"].t += 3700
+    w["contract"].fail_transfer = 1
+    r = t.refund(jid)
+    assert r["refunded"] is False and r["retry_later"] is True
+    assert t.refund(jid)["refunded"] is True
+
+
+def test_instructions_name_the_right_network(world):
+    t = tools_for(world)
+    assert "NEAR testnet" in build_server(t).instructions
+    assert "NEAR mainnet" in build_server(t, "mainnet").instructions

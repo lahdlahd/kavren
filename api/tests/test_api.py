@@ -25,7 +25,7 @@ from reference_cleaner import clean  # noqa: E402
 from kavren_core.canonical import load_canonical, sha256_hex  # noqa: E402
 from kavren_core.spec import load_spec  # noqa: E402
 
-CONTRACT = "kavren.lahd-kavren.testnet"
+CONTRACT = "v1.lahd-kavren.testnet"
 EVALUATOR = "evaluator.lahd-kavren.testnet"
 INPUT = (ROOT / "fixtures" / "contacts" / "input.csv").read_bytes()
 
@@ -34,6 +34,7 @@ class FakeChain:
     def __init__(self):
         self.jobs, self.keys, self.verdict_calls, self.reveals = {}, {}, [], []
         self.fail_next_verdict = False
+        self.phase, self.synced = {}, []
 
     # --- test helpers mirroring contract behaviour
     def add_key(self, account, pk, perm):
@@ -60,6 +61,18 @@ class FakeChain:
     def get_job(self, job_id):
         return self.jobs.get(job_id)
 
+    def get_job_ref(self, job_id):
+        j = self.jobs.get(job_id)
+        if j is None:
+            return None
+        phase = "Passed" if j["status"] in ("Passed", "Paying", "Paid") else "Refunded" if j["status"] == "Refunded" else "Active"
+        return {"job_id": job_id, "phase": self.phase.get(job_id, phase)}
+
+    def sync_job(self, job_id):
+        self.phase.pop(job_id, None)
+        self.synced.append(job_id)
+        return f"sync-{job_id}"
+
     def get_access_key_permission(self, account_id, public_key):
         return self.keys.get((account_id, public_key))
 
@@ -79,7 +92,7 @@ class FakeChain:
 
     def reveal_canaries(self, job_id, blob):
         j = self.jobs[job_id]
-        assert j["status"] in ("Passed", "Refunded") and sha256_hex(blob) == j["canary_commitment"]
+        assert j["status"] in ("Passed", "Paying", "Paid", "Refunded") and sha256_hex(blob) == j["canary_commitment"]
         j["canaries_revealed"] = True
         self.reveals.append(job_id)
         return f"reveal-{job_id}"
@@ -392,3 +405,40 @@ def test_parse_provenance_keeps_only_safe_fields():
     assert parse_provenance('{"model": "m", "completion_ids": ["a b"]}') is None
     ok = parse_provenance('{"model": "a/b-1", "service": "https://cloud-api.near.ai/v1?k=secret", "extra": 1}')
     assert ok == {"model": "a/b-1", "service": "cloud-api.near.ai", "completion_ids": []}
+
+
+def _passed_job(env):
+    svc, chain, clock, http = env
+    agent, prov = login(http, chain, "buyer-agent.testnet"), login(http, chain, "provider-agent.testnet")
+    jid, draft = make_job(svc, chain, http, agent)
+    work = http.get(f"/jobs/{jid}/work", headers=prov).content
+    good = clean(load_spec(draft["spec_json"].encode()), work)
+    chain.submit_work(jid, sha256_hex(good), clock.t)
+    http.post(f"/jobs/{jid}/submissions", files={"file": ("s.csv", good)}, headers=prov)
+    assert svc.process_pending()[0]["verdict"] == "PASS"
+    return jid
+
+
+def test_files_stay_available_once_the_provider_has_been_paid(env):
+    svc, chain, clock, http = env
+    jid = _passed_job(env)
+    agent = login(http, chain, "buyer-agent.testnet")
+    for status, code in (("Paying", 200), ("Paid", 200), ("Refunding", 409)):
+        chain.jobs[jid]["status"] = status
+        assert http.get(f"/jobs/{jid}/deliverable", headers=agent).status_code == code
+        assert http.get(f"/jobs/{jid}/reveal").status_code == code
+
+
+def test_a_pass_the_hub_missed_is_synced_before_the_reveal(env):
+    svc, chain, clock, http = env
+    jid = _passed_job(env)
+    chain.phase[jid] = "Active"  # the report after the PASS was lost
+    assert "revealed_tx" in svc.reveal_finished()[0]
+    assert chain.synced == [jid]
+
+
+def test_a_healthy_pass_is_not_synced(env):
+    svc, chain, clock, http = env
+    _passed_job(env)
+    svc.reveal_finished()
+    assert chain.synced == []

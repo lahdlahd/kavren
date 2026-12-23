@@ -1,8 +1,8 @@
 "use client";
 import { useSearchParams } from "next/navigation";
 import { Fragment, useEffect, useState } from "react";
-import { API_ENABLED, API_URL, CONTRACT_ID, RPCS, accountUrl } from "@/lib/config";
-import { fmtDuration, fmtTime, sha256Hex, yoctoToNear, type Job } from "@/lib/near.mjs";
+import { API_ENABLED, API_URL, CONTRACT_ID, NETWORK, RPCS, accountUrl, chain } from "@/lib/config";
+import { fmtDuration, fmtTime, isFinal, isPassed, jobAccount, sha256Hex, yoctoToNear, type Job } from "@/lib/near.mjs";
 import { describeProvenance, type ProvenanceLine } from "@/lib/provenance.mjs";
 import { attemptsLine, buildTimeline, sealFor } from "@/lib/timeline.mjs";
 import { Seal } from "./Seal";
@@ -21,9 +21,25 @@ export function JobProof() {
   if (id === null) return <JobPicker />;
   if (s.state === "loading") return <p className="muted" aria-live="polite">Reading job {id} from the contract…</p>;
   if (s.state === "error")
-    return <p>Couldn&apos;t read job {id} from NEAR testnet: {s.message}. Try again in a moment.</p>;
-  if (!s.value) return <><h1>Job {id}</h1><p className="lede">There is no job {id} on {CONTRACT_ID}.</p><JobPicker /></>;
+    return <p>Couldn&apos;t read job {id} from NEAR {NETWORK}: {s.message}. Try again in a moment.</p>;
+  if (!s.value) return <NoJob id={id} />;
   return <Proof job={s.value} />;
+}
+
+function NoJob({ id }: { id: number }) {
+  const s = useAsync(() => chain.getJobRef(id), [id]);
+  const ref = s.state === "ready" ? s.value : null;
+  return (
+    <>
+      <h1>Job {id}</h1>
+      <p className="lede">
+        {ref?.phase === "NotCreated" && <>This job was never opened: its account couldn&apos;t be created, so {yoctoToNear(ref.amount)} NEAR went straight back to {ref.owner_id}&apos;s budget.</>}
+        {ref?.phase === "Creating" && <>This job&apos;s account is being created. Reload in a few seconds.</>}
+        {!ref && s.state !== "loading" && <>There is no job {id} on {CONTRACT_ID}.</>}
+      </p>
+      <JobPicker />
+    </>
+  );
 }
 
 function JobPicker() {
@@ -43,16 +59,18 @@ function Proof({ job }: { job: Job }) {
   const now = Date.now() / 1000;
   const seal = sealFor(job, now);
   const events = buildTimeline(job, now);
-  const final = job.status === "Passed" || job.status === "Refunded";
+  const final = isFinal(job.status);
+  const account = jobAccount(job.job_id, job.hub_id);
   return (
     <>
       <div className="proof-head">
         <div>
           <h1>Job {job.job_id}</h1>
           <p className="lede">
-            {job.status === "Passed" && <>The provider&apos;s work passed every check, and the {yoctoToNear(job.amount)} NEAR escrow was released to the provider.</>}
+            {job.status === "Paid" && <>The provider&apos;s work passed every check, and the {yoctoToNear(job.amount)} NEAR was paid to the provider.</>}
+            {isPassed(job.status) && job.status !== "Paid" && <>The provider&apos;s work passed every check, and the {yoctoToNear(job.amount)} NEAR escrow was released to the provider.</>}
             {job.status === "Refunded" && <>No submission passed, so the {yoctoToNear(job.amount)} NEAR went back to the owner. The provider was paid nothing.</>}
-            {!final && <>{yoctoToNear(job.amount)} NEAR is held by the contract until the evaluator passes the work or a refund condition is met.</>}
+            {!final && <>{yoctoToNear(job.amount)} NEAR is held in this job&apos;s own account until the evaluator passes the work or a refund condition is met.</>}
           </p>
         </div>
         <Seal seal={seal} stamp />
@@ -80,6 +98,7 @@ function Proof({ job }: { job: Job }) {
         <aside className="facts" aria-label="Job facts">
           <dl>
             <div><dt>Amount</dt><dd>{yoctoToNear(job.amount)} NEAR</dd></div>
+            <div><dt>Held in</dt><dd><Acct id={account} /></dd></div>
             <div><dt>Owner</dt><dd><Acct id={job.owner_id} /></dd></div>
             <div><dt>Buyer agent</dt><dd><Acct id={job.buyer_agent} /></dd></div>
             <div><dt>Provider</dt><dd><Acct id={job.provider_id} /></dd></div>
@@ -98,10 +117,10 @@ function Proof({ job }: { job: Job }) {
       <section className="section" aria-labelledby="yourself">
         <h2 id="yourself">Check it yourself</h2>
         <p>
-          Everything above came from one read of the contract, made by your browser. Ask a NEAR node for the same record
+          Everything above came from one read of the job&apos;s own account, made by your browser. Ask a NEAR node for the same record
           with no tools from us:
         </p>
-        <pre className="cmd">{`curl -s ${RPCS[0]} -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"query","params":{"request_type":"call_function","finality":"final","account_id":"${CONTRACT_ID}","method_name":"get_job","args_base64":"${typeof btoa === "function" ? btoa(JSON.stringify({ job_id: job.job_id })) : ""}"}}' \\
+        <pre className="cmd">{`curl -s ${RPCS[0]} -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"query","params":{"request_type":"call_function","finality":"final","account_id":"${account}","method_name":"get_job","args_base64":"e30="}}' \\
   | python3 -c 'import sys,json; print(bytes(json.load(sys.stdin)["result"]["result"]).decode())'`}</pre>
         <p className="muted small" style={{ marginTop: "1rem" }}>
           The owner and buyer agent can also re-run the whole evaluation from the files, with the same result and report
@@ -122,7 +141,7 @@ function CanaryCheck({ job }: { job: Job }) {
     }
     fetch(`${API_URL}/jobs/${job.job_id}/reveal`).then(async (r) => {
       if (r.status !== 200) {
-        setRes({ tone: "neutral", text: `This server doesn't hold the canary set for this job (${r.status}), so your browser can't re-check it here. Jobs judged before the hosted evaluator went live were evaluated on the owner's machine, and files are deleted 7 days after a job ends. The contract's own check at reveal time, shown above, still stands.` });
+        setRes({ tone: "neutral", text: `This server doesn't hold the canary set for this job (${r.status}), so your browser can't re-check it here. Files are deleted 7 days after a job ends. The contract's own check at reveal time, shown above, still stands.` });
         return;
       }
       const h = await sha256Hex(await r.arrayBuffer());

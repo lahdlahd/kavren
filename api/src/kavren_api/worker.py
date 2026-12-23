@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .chain import NearChain
 from .config import Settings
-from .db import make_engine
+from .db import bind_contract, make_engine
 from .service import Service
 from .storage import LocalStorage
 
@@ -49,7 +49,9 @@ def main() -> None:
     from .chain import quiet_rpc_race_noise
     quiet_rpc_race_noise()
     s = Settings.from_env()
-    svc = Service(s, make_engine(s.database_url), LocalStorage(s.storage_dir),
+    engine = make_engine(s.database_url)
+    bind_contract(engine, s.contract_id)
+    svc = Service(s, engine, LocalStorage(s.storage_dir),
                   NearChain(s.rpc_url, s.contract_id, s.evaluator_account_id, s.evaluator_fc_private_key))
     hb = heartbeat_path(s)
     while True:

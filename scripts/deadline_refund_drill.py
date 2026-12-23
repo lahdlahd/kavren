@@ -47,8 +47,8 @@ def main() -> None:
 
     quiet_rpc_race_noise()
     minutes = float(sys.argv[1]) if len(sys.argv) > 1 else 20.0
-    buyer = load_env_file("~/.kavren/buyer-agent.env")
-    prov = load_env_file("~/.kavren/provider-agent.env")
+    buyer = load_env_file("~/.kavren/v1/buyer-agent.env")
+    prov = load_env_file("~/.kavren/v1/provider-agent.env")
     rpc, contract = os.environ.get("NEAR_RPC_URL", ""), buyer["KAVREN_CONTRACT_ID"]
     api_url = os.environ.get("KAVREN_API_URL", "https://kavren.onrender.com")
     owner = os.environ.get("BUYER_OWNER_ACCOUNT_ID") or sys.exit("set BUYER_OWNER_ACCOUNT_ID")
@@ -79,7 +79,7 @@ def main() -> None:
         "max_attempts": min(3, before["policy"]["max_attempts"])}})
     job_id = int(res["value"])
     bapi.request_after_write("POST", f"/jobs/{job_id}/register")
-    j = bc.view("get_job", {"job_id": job_id})
+    j = bc.job(job_id)
     print(f"job {job_id} opened: {near(j['amount'])} NEAR in escrow, deadline {time.strftime('%H:%M:%S', time.localtime(j['deadline']))}"
           f"\n  tx {TX}{res['tx']}")
     out = {"job_id": job_id, "create_tx": res["tx"], "amount": near(j["amount"]), "deadline": j["deadline"],
@@ -106,7 +106,7 @@ def main() -> None:
                 raise
             print(f"  refund not accepted yet ({str(e)[:80]}); retrying in 15 s")
             time.sleep(15)
-    j = bc.view("get_job", {"job_id": job_id})
+    j = bc.job(job_id)
     after = bc.view("get_budget", {"owner_id": owner, "agent_id": b_id})
     ok = j["status"] == "Refunded" and int(before["balance"]) - int(after["balance"]) < int(j["amount"])
     print(f"  3. refund after the deadline: job {j['status']}, tx {TX}{ref['tx']}")

@@ -20,7 +20,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <main>{children}</main>
         <footer className="site-footer">
           Contract <a href={accountUrl(CONTRACT_ID)} className="mono">{CONTRACT_ID}</a>. Every job shown here is read
-          from the contract by your browser. Testnet only: no real money.
+          from NEAR by your browser. {NETWORK === "testnet" ? "Testnet only: no real money." : "Real money on NEAR mainnet. Not audited."}
         </footer>
       </body>
     </html>

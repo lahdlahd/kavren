@@ -99,6 +99,7 @@ main { max-width: 72rem; margin: 0 auto; padding: 2.5rem 1.5rem 5rem; }
 .facts dl { margin: 0; display: grid; gap: 0.75rem; }
 .facts dt { font-size: 0.8rem; color: var(--steel); }
 .facts dd { margin: 0; overflow-wrap: anywhere; }
+.check p, .timeline p { overflow-wrap: anywhere; }
 
 .check { margin-top: 1rem; padding: 0.75rem 1rem; border-left: 4px solid var(--tone, var(--rule)); background: var(--sheet); }
 .check[data-tone="pass"] { --tone: var(--pass); }

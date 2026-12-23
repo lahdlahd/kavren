@@ -1,5 +1,9 @@
-"""Chain access. Views over JSON-RPC; the evaluator's two write calls are signed
-with its FUNCTION-CALL key (py-near). A Fake implementation lives in the tests."""
+"""Chain access for the v1 contracts (contract-v1/): one hub, and one account per job.
+
+Budgets and the job index are read from the hub; a job's own record is read from the job's
+account, `j<id>.<hub>`. Every write goes to the hub, which forwards it to the job, because
+a function-call key works on one contract only. The evaluator's writes are signed with its
+FUNCTION-CALL key (py-near). A Fake implementation lives in the tests."""
 from __future__ import annotations
 
 import base64
@@ -10,8 +14,27 @@ from typing import Optional, Protocol
 import httpx
 
 
+PASSED = ("Passed", "Paying", "Paid")
+
+
+def is_passed(status: str) -> bool:
+    """A PASS is recorded. `Passed` means released, not yet collected; only `Paid` means paid."""
+    return status in PASSED
+
+
+def is_final(status: str) -> bool:
+    """No more work or verdicts. `Refunding` isn't final: a refund that bounces is undone."""
+    return status in PASSED or status == "Refunded"
+
+
+def job_account(job_id: int, hub: str) -> str:
+    return f"j{int(job_id)}.{hub}"
+
+
 class Chain(Protocol):
     def get_job(self, job_id: int) -> Optional[dict]: ...
+    def get_job_ref(self, job_id: int) -> Optional[dict]: ...
+    def sync_job(self, job_id: int) -> str: ...
     def get_access_key_permission(self, account_id: str, public_key: str) -> Optional[object]: ...
     def submit_verdict(self, job_id: int, seq: int, output_hash: str, verdict: str, report_hash: str) -> str: ...
     def reveal_canaries(self, job_id: int, blob: bytes) -> str: ...
@@ -19,6 +42,10 @@ class Chain(Protocol):
 
 class ChainError(RuntimeError):
     pass
+
+
+class UnknownAccount(ChainError):
+    """The account a view was sent to doesn't exist (yet)."""
 
 
 # Public testnet RPC providers listed in NEAR's docs (docs.near.org/api/rpc/providers).
@@ -31,10 +58,19 @@ DEFAULT_TESTNET_RPCS = [
 ]
 
 
-def rpc_list(value: str | None) -> list[str]:
-    """NEAR_RPC_URL may hold one URL or a comma-separated list; empty -> defaults."""
+# Public mainnet providers from the same page.
+DEFAULT_MAINNET_RPCS = [
+    "https://rpc.mainnet.fastnear.com",
+    "https://near.drpc.org",
+    "https://rpc.intea.rs",
+]
+
+
+def rpc_list(value: str | None, contract_id: str = "") -> list[str]:
+    """NEAR_RPC_URL may hold one URL or a comma-separated list. Empty -> the defaults for the
+    contract's own network, so a mainnet contract is never looked up on testnet."""
     urls = [u.strip() for u in (value or "").split(",") if u.strip()]
-    return urls or list(DEFAULT_TESTNET_RPCS)
+    return urls or list(DEFAULT_MAINNET_RPCS if contract_id.endswith(".near") else DEFAULT_TESTNET_RPCS)
 
 
 class NearChain:
@@ -47,7 +83,7 @@ class NearChain:
         # by a few blocks, so an agent reading right after its own write saw stale state
         # (register 404 / upload 409). Every write is still re-validated by the contract.
         self.finality = finality
-        self.rpcs = rpc_url if isinstance(rpc_url, list) else rpc_list(rpc_url)
+        self.rpcs = rpc_url if isinstance(rpc_url, list) else rpc_list(rpc_url, contract_id)
         self.rpc_url, self.contract_id = self.rpcs[0], contract_id
         self.evaluator_id, self.evaluator_key = evaluator_id, evaluator_key
         self.http = http or httpx.Client(timeout=20)
@@ -73,21 +109,32 @@ class NearChain:
 
     def _query(self, params: dict) -> dict:
         body = self._post({"jsonrpc": "2.0", "id": "kavren", "method": "query", "params": params})
-        if "error" in body:
-            raise ChainError(json.dumps(body["error"])[:300])
-        if "error" in body.get("result", {}):
-            raise ChainError(str(body["result"]["error"])[:300])
+        err = body.get("error") or (body.get("result") or {}).get("error")
+        if err:
+            text = err if isinstance(err, str) else json.dumps(err)
+            kind = UnknownAccount if ("UNKNOWN_ACCOUNT" in text or "does not exist while viewing" in text) else ChainError
+            raise kind(text[:300])
         return body["result"]
 
-    def view(self, method: str, args: dict) -> object:
+    def view(self, method: str, args: dict, account_id: str | None = None) -> object:
+        """A view on the hub, or on `account_id` when given."""
         res = self._query({
-            "request_type": "call_function", "finality": self.finality, "account_id": self.contract_id,
+            "request_type": "call_function", "finality": self.finality, "account_id": account_id or self.contract_id,
             "method_name": method, "args_base64": base64.b64encode(json.dumps(args).encode()).decode(),
         })
         return json.loads(bytes(res["result"]).decode())
 
     def get_job(self, job_id: int) -> Optional[dict]:
-        return self.view("get_job", {"job_id": job_id})
+        """The job's own record, or None when there is no such job account (never created, or not
+        visible on this node yet)."""
+        try:
+            return self.view("get_job", {}, job_account(job_id, self.contract_id))
+        except UnknownAccount:
+            return None
+
+    def get_job_ref(self, job_id: int) -> Optional[dict]:
+        """The hub's index entry: account, parties, amount and phase."""
+        return self.view("get_job_ref", {"job_id": job_id})
 
     def get_access_key_permission(self, account_id: str, public_key: str) -> Optional[object]:
         try:
@@ -112,7 +159,7 @@ class NearChain:
                 await acc.shutdown()
             status = getattr(r, "status", {})
             if not (isinstance(status, dict) and "SuccessValue" in status):
-                raise ChainError(f"{method} failed: {str(status)[:300]}")
+                raise ChainError(f"{method} failed: {failure_text(r)[:300]}")
             return r.transaction.hash
 
         return asyncio.run(go())
@@ -123,6 +170,21 @@ class NearChain:
 
     def reveal_canaries(self, job_id: int, blob: bytes) -> str:
         return self._call("reveal_canaries", {"job_id": job_id, "blob": base64.b64encode(blob).decode()})
+
+    def sync_job(self, job_id: int) -> str:
+        """Repair the hub's books when its report after a PASS was missed (anyone may call it)."""
+        return self._call("sync_job", {"job_id": job_id})
+
+
+def failure_text(result) -> str:
+    """Why a transaction failed, including the job account's own message. The hub forwards calls,
+    so the reason is often in an inner receipt and not in the transaction's final status."""
+    parts = [json.dumps(getattr(result, "status", {}))]
+    for o in getattr(result, "receipt_outcome", None) or []:
+        st = getattr(o, "status", None)
+        if isinstance(st, dict) and "Failure" in st:
+            parts.append(json.dumps(st["Failure"]))
+    return " | ".join(dict.fromkeys(parts))
 
 
 class _RpcRaceFilter(logging.Filter):

@@ -1,7 +1,8 @@
 """The provider agent: an LLM (NEAR AI Cloud) plans; deterministic tools execute.
 
 Loop:
-  1. find OPEN jobs assigned to this provider on-chain;
+  1. find OPEN jobs assigned to this provider on-chain, and refuse any judged by an evaluator
+     it doesn't know (the owner names the evaluator, so it could be the owner's own account);
   2. ask the API whether the on-chain job matches the protocol draft; download the
      work file and check its hash against the chain before doing anything;
   3. plan (LLM) -> execute (tools) -> run the PUBLIC checks C1-C8 locally; on a
@@ -9,9 +10,9 @@ Loop:
   4. submit_work(hash) on-chain with its function-call key, then upload the file;
   5. if the evaluator returns FAIL, read the report (canaries are never named),
      re-plan and resubmit while attempts and time remain;
-  6. on PASS, withdraw its pay.
+  6. on PASS, collect its pay from that job's account (one claim per job).
 
-Run: kavren-provider  (reads ~/.kavren/provider-agent.env and ~/.kavren/near-ai.env)
+Run: kavren-provider  (reads ~/.kavren/v1/provider-agent.env and ~/.kavren/near-ai.env)
 """
 from __future__ import annotations
 
@@ -24,20 +25,23 @@ import time
 from pathlib import Path
 from typing import Callable
 
+from kavren_api.chain import is_passed
 from kavren_core.canonical import sha256_hex
 from kavren_core.evaluator import evaluate
 from kavren_core.spec import load_spec
 
 from .cleaning import PlanError, execute
+from .common import KEY_DIR, provider_refs
 from .planner import Planner
 
 log = logging.getLogger("kavren.provider")
 LOCAL_REVISIONS = 3
 MIN_TIME_LEFT = 120  # don't start an attempt with less than 2 minutes to the deadline
+CLAIM_RETRY_SECS = 600  # after a claim that didn't go through
 
 
 class ProviderAgent:
-    def __init__(self, account_id: str, chain, api, planner: Planner, clock: Callable[[], float] = time.time,
+    def __init__(self, account_id: str, chain, api, planner: Planner, accepted_evaluators: list[str], clock: Callable[[], float] = time.time,
                  log_dir: Path | None = None, on_progress: Callable[[], None] | None = None,
                  state_dir: Path | None = None):
         self.on_progress = on_progress
@@ -46,33 +50,58 @@ class ProviderAgent:
         self.pending_dir = Path(state_dir or Path.home() / ".kavren-state" / "provider")
         self.pending_dir.mkdir(parents=True, exist_ok=True)
         self.account_id, self.chain, self.api, self.planner, self.clock = account_id, chain, api, planner, clock
+        self.accepted_evaluators = set(accepted_evaluators)
         self.usage: list[dict] = []
         self._plan_ids: list[str] = []
         self._evidence: dict | None = None
         self.log_dir = log_dir
         self.waiting: dict[int, int] = {}  # job_id -> seq we are waiting on
-        self.gave_up: set[tuple[int, int]] = set()
-        self.paid_seen: set[int] = set()  # passed jobs whose payment we already checked  # (job_id, verdict count): never re-spend on the same state
+        self.gave_up: set[tuple[int, int]] = set()  # (job_id, verdict count): never re-spend on the same state
+        self.settled: set[int] = set()  # jobs that need nothing more from us
+        self.cursor = 0  # position in the hub's index of our jobs; everything before it is settled
+        self.claim_after: dict[int, int] = {}  # job_id -> don't claim again before this time
 
     def tick(self) -> list[dict]:
         events = []
-        passed_now = False
-        for j in self.chain.view("get_jobs_for_provider", {"provider_id": self.account_id}):
-            if j["status"] == "Passed" and j["job_id"] not in self.paid_seen:
-                passed_now = True
-            ev = self.handle(j)
+        refs = provider_refs(self.chain, self.account_id, self.cursor)
+        for ref in refs:
+            jid = ref["job_id"]
+            if jid in self.settled or ref["phase"] == "Creating":
+                continue
+            if ref["phase"] in ("Refunded", "NotCreated"):
+                self.settled.add(jid)
+                self.waiting.pop(jid, None)
+                continue
+            j = self.chain.job(jid)
+            if j is None:  # this node doesn't see the job's account yet
+                continue
+            # the job's own record decides: its PASS counts even if the hub hasn't heard of it yet
+            ev = self.collect(j) if is_passed(j["status"]) else self.handle(j)
             if ev:
                 events.append(ev)
-        if not passed_now:
-            return events
-        claimable = int(self.chain.view("get_claimable", {"account_id": self.account_id}))
-        for j in self.chain.view("get_jobs_for_provider", {"provider_id": self.account_id}):
-            if j["status"] == "Passed":
-                self.paid_seen.add(j["job_id"])
-        if claimable > 0:
-            res = self.chain.call("withdraw", {})
-            events.append({"action": "withdrew", "amount_yocto": str(claimable), "tx": res["tx"]})
+        for ref in refs:  # never rescan what's finished, however many jobs there have been
+            if ref["job_id"] not in self.settled:
+                break
+            self.cursor += 1
         return events
+
+    def collect(self, j: dict) -> dict | None:
+        """After a PASS, move the payment from the job's account to ours."""
+        jid = j["job_id"]
+        self.waiting.pop(jid, None)
+        if j["status"] == "Paid":  # by us earlier, or triggered by anyone else: it always comes here
+            self.settled.add(jid)
+            return None
+        now = int(self.clock())
+        if j["status"] != "Passed" or now < self.claim_after.get(jid, 0):
+            return None
+        self.claim_after[jid] = now + CLAIM_RETRY_SECS
+        res = self.chain.call("claim", {"job_id": jid})
+        if res["value"] is not True:
+            return {"job_id": jid, "action": "claim_failed", "tx": res["tx"],
+                    "reason": "the transfer didn't go through; the money is still in the job's account"}
+        self.settled.add(jid)
+        return {"job_id": jid, "action": "paid", "amount_yocto": j["amount"], "tx": res["tx"]}
 
     def handle(self, j: dict) -> dict | None:
         jid = j["job_id"]
@@ -87,6 +116,9 @@ class ProviderAgent:
         state = (jid, len(j["verdicts"]))
         if state in self.gave_up:
             return None
+        if j["evaluator_id"] not in self.accepted_evaluators:
+            self.gave_up.add(state)
+            return {"job_id": jid, "action": "refused", "reason": f"unknown evaluator {j['evaluator_id']}"}
         check = self.api.public("GET", f"/jobs/{jid}/check").json()
         if not check.get("matches_draft"):
             self.gave_up.add(state)
@@ -219,18 +251,23 @@ def main() -> None:
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     quiet_rpc_race_noise()
-    env = {**load_env_file(os.environ.get("PROVIDER_KEY_FILE", "~/.kavren/provider-agent.env")),
+    env = {**load_env_file(os.environ.get("PROVIDER_KEY_FILE", f"{KEY_DIR}/provider-agent.env")),
            **load_env_file(os.environ.get("NEAR_AI_KEY_FILE", "~/.kavren/near-ai.env")), **os.environ}
     acct, key = env["PROVIDER_ACCOUNT_ID"], env["PROVIDER_FC_PRIVATE_KEY"]
     lock = single_instance(Path.home() / ".kavren-state" / "provider", acct)
     if lock is None:
         sys.exit(f"another kavren-provider is already running for {acct}; stop it first (pgrep -af kavren-provider)")
+    evaluators = [e.strip() for e in env.get("ACCEPTED_EVALUATORS", "").split(",") if e.strip()]
+    if not evaluators:
+        sys.exit("set ACCEPTED_EVALUATORS to the evaluator accounts you trust to judge your work (comma-separated)")
     chain = AgentChain(env.get("NEAR_RPC_URL", ""), env["KAVREN_CONTRACT_ID"], acct, key)
     api = ApiClient(env.get("KAVREN_API_URL", "https://kavren.onrender.com"), acct, key)
+    api.check_contract(env["KAVREN_CONTRACT_ID"])
     planner = NearAIPlanner(env["NEAR_AI_API_KEY"], env.get("NEAR_AI_BASE_URL", "https://cloud-api.near.ai/v1"),
                             env.get("NEAR_AI_MODEL") or DEFAULT_MODEL,
                             attested=env.get("NEAR_AI_ATTESTED", "1") != "0")  # NEAR_AI_ATTESTED=0: streaming only
-    agent = ProviderAgent(acct, chain, api, planner)
+    agent = ProviderAgent(acct, chain, api, planner, evaluators,
+                          state_dir=Path.home() / ".kavren-state" / env["KAVREN_CONTRACT_ID"] / "provider")
     log.info("provider agent %s using model %s (attested calls: %s)", acct, planner.model, planner.attested)
     while True:
         try:

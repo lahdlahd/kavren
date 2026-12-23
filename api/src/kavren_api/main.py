@@ -9,7 +9,7 @@ from pydantic import BaseModel
 
 from .chain import NearChain
 from .config import Settings
-from .db import make_engine
+from .db import bind_contract, make_engine
 from .service import ApiError, Service
 from .storage import LocalStorage
 
@@ -31,7 +31,9 @@ class VerifyIn(BaseModel):
 def create_app(service: Optional[Service] = None) -> FastAPI:
     if service is None:
         s = Settings.from_env()
-        service = Service(s, make_engine(s.database_url), LocalStorage(s.storage_dir),
+        engine = make_engine(s.database_url)
+        bind_contract(engine, s.contract_id)
+        service = Service(s, engine, LocalStorage(s.storage_dir),
                           NearChain(s.rpc_url, s.contract_id, s.evaluator_account_id, s.evaluator_fc_private_key))
     app = FastAPI(title="KAVREN API", version="0.1.0")
     app.state.svc = service

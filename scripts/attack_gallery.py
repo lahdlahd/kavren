@@ -36,6 +36,7 @@ from typing import Callable, Optional
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "kavren_core" / "tests"))  # the reference (honest) cleaner
 
+from kavren_api.chain import is_passed  # noqa: E402
 from kavren_core.canonical import canonical_bytes, sha256_hex  # noqa: E402
 from kavren_core.evaluator import evaluate  # noqa: E402
 from kavren_core.spec import load_spec  # noqa: E402
@@ -190,7 +191,7 @@ class Gallery:
                             [("tx", res["tx"])])
 
     def _job(self, job_id):
-        return self.bc.view("get_job", {"job_id": job_id})
+        return self.bc.job(job_id)
 
     def _budget(self):
         return self.bc.view("get_budget", {"owner_id": self.owner_id, "agent_id": self.buyer_id})
@@ -329,12 +330,8 @@ class Gallery:
                               KEY_SCOPE, job_id)
         self._expect_rejected("Buyer refunds early (deadline not reached, attempts left)", "Contract", self.bc,
                               self.buyer_id, "refund_job", {"job_id": job_id}, "no refund condition holds", job_id)
-        if int(self.pc.view("get_claimable", {"account_id": self.provider_id})) == 0:
-            self._expect_rejected("Provider withdraws pay without any PASS", "Contract", self.pc, self.provider_id,
-                                  "withdraw", {}, "nothing to withdraw", job_id)
-        else:
-            self._record("Provider withdraws pay without any PASS", "Contract", "contract panics: “nothing to withdraw”",
-                         "not run: the provider has earlier, legitimately earned pay unclaimed", False, job_id)
+        self._expect_rejected("Provider collects pay without any PASS", "Contract", self.pc, self.provider_id,
+                              "claim", {"job_id": job_id}, "nothing to claim", job_id)
 
     def _replay(self, job_id: int, info: dict) -> None:
         self._expect_rejected("Replay the old verdict as PASS (evaluator key)", "Contract", self.ec,
@@ -363,7 +360,7 @@ class Gallery:
         escrowed = sum(int(j["amount"]) for j in jobs)
         refunded = sum(int(j["amount"]) for j in jobs if j["status"] == "Refunded")
         return {"escrowed": escrowed, "refunded": refunded,
-                "paid_to_provider": sum(int(j["amount"]) for j in jobs if j["status"] == "Passed"),
+                "paid_to_provider": sum(int(j["amount"]) for j in jobs if is_passed(j["status"])),
                 "budget_before": int(b0["balance"]), "budget_after": int(b1["balance"]),
                 "kept_by_contract": int(b0["balance"]) - int(b1["balance"])}
 
@@ -421,9 +418,9 @@ def main() -> None:
 
     logging.basicConfig(level=logging.WARNING)
     quiet_rpc_race_noise()
-    buyer = load_env_file(os.environ.get("BUYER_KEY_FILE", "~/.kavren/buyer-agent.env"))
-    prov = load_env_file(os.environ.get("PROVIDER_KEY_FILE", "~/.kavren/provider-agent.env"))
-    ev = load_env_file(os.environ.get("EVALUATOR_KEY_FILE", "~/.kavren/evaluator.env"))
+    buyer = load_env_file(os.environ.get("BUYER_KEY_FILE", "~/.kavren/v1/buyer-agent.env"))
+    prov = load_env_file(os.environ.get("PROVIDER_KEY_FILE", "~/.kavren/v1/provider-agent.env"))
+    ev = load_env_file(os.environ.get("EVALUATOR_KEY_FILE", "~/.kavren/v1/evaluator.env"))
     rpc = os.environ.get("NEAR_RPC_URL", "")
     contract = buyer["KAVREN_CONTRACT_ID"]
     api_url = os.environ.get("KAVREN_API_URL", "http://127.0.0.1:8000")

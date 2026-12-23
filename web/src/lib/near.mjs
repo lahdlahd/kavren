@@ -1,5 +1,6 @@
-// Reading the KAVREN contract straight from NEAR RPC, in the browser.
+// Reading the KAVREN contracts straight from NEAR RPC, in the browser.
 // No server of ours sits between the page and the chain.
+// Budgets come from the hub; each job is read from its own account, j<id>.<hub>.
 
 export const DEFAULT_TESTNET_RPCS = [
   "https://rpc.testnet.fastnear.com",
@@ -7,6 +8,22 @@ export const DEFAULT_TESTNET_RPCS = [
   "https://near-testnet.drpc.org",
   "https://rpc.testnet.near.org",
 ];
+
+export const DEFAULT_MAINNET_RPCS = [
+  "https://rpc.mainnet.fastnear.com",
+  "https://near.drpc.org",
+  "https://rpc.intea.rs",
+];
+
+/** The default RPC list for the network the contract is on. */
+export const defaultRpcs = (contractId) => (contractId.endsWith(".near") ? DEFAULT_MAINNET_RPCS : DEFAULT_TESTNET_RPCS);
+
+export const jobAccount = (id, hub) => `j${Number(id)}.${hub}`;
+
+/** A PASS is recorded. "Passed" is released but not collected; only "Paid" means paid. */
+export const isPassed = (status) => status === "Passed" || status === "Paying" || status === "Paid";
+/** Nothing more can happen to the work. "Refunding" isn't final: a refund that bounces is undone. */
+export const isFinal = (status) => isPassed(status) || status === "Refunded";
 
 const YOCTO = 10n ** 24n;
 
@@ -55,7 +72,7 @@ function b64(str) {
 }
 
 /** A tiny RPC client with failover across providers. `fetchImpl` is injectable for tests. */
-export function makeChain({ contractId, rpcs = DEFAULT_TESTNET_RPCS, fetchImpl = globalThis.fetch }) {
+export function makeChain({ contractId, rpcs = defaultRpcs(contractId), fetchImpl = globalThis.fetch }) {
   let i = 0;
   async function post(body) {
     let last;
@@ -78,38 +95,44 @@ export function makeChain({ contractId, rpcs = DEFAULT_TESTNET_RPCS, fetchImpl =
     }
     throw new Error(`No NEAR RPC provider answered: ${last && last.message}`);
   }
-  async function view(method, args = {}) {
+  async function view(method, args = {}, account = contractId) {
     const j = await post({
       method: "query",
       params: {
-        request_type: "call_function", finality: "optimistic", account_id: contractId,
+        request_type: "call_function", finality: "optimistic", account_id: account,
         method_name: method, args_base64: b64(JSON.stringify(args)),
       },
     });
-    if (j.error) throw new Error(JSON.stringify(j.error));
-    if (j.result && j.result.error) throw new Error(j.result.error);
+    const err = j.error ? JSON.stringify(j.error) : j.result && j.result.error;
+    if (err) {
+      const e = new Error(err);
+      e.unknownAccount = /UNKNOWN_ACCOUNT|does not exist while viewing/.test(err);
+      throw e;
+    }
     const bytes = Uint8Array.from(j.result.result);
     return JSON.parse(new TextDecoder().decode(bytes));
   }
   return {
     view,
-    getJob: (id) => view("get_job", { job_id: Number(id) }),
+    /** The job's own record, or null when it has no account (never created). */
+    getJob: (id) => view("get_job", {}, jobAccount(id, contractId)).catch((e) => { if (e.unknownAccount) return null; throw e; }),
+    getJobRef: (id) => view("get_job_ref", { job_id: Number(id) }),
+    getJobCount: () => view("get_job_count"),
     getBudget: (owner_id, agent_id) => view("get_budget", { owner_id, agent_id }),
-    getConfig: () => view("get_config"),
-    getEvaluator: () => view("get_evaluator"),
+    getLimits: () => view("get_limits"),
+    getTotals: () => view("get_totals"),
+    isStopped: () => view("is_stopped"),
   };
 }
 
-/** Highest existing job id (ids are 0, 1, 2, ... with no gaps), or -1 if there are none. */
-export async function findLatestJobId(getJob) {
-  if (!(await getJob(0))) return -1;
-  let lo = 0, hi = 1;
-  while (await getJob(hi)) { lo = hi; hi *= 2; }
-  while (hi - lo > 1) {
-    const mid = Math.floor((lo + hi) / 2);
-    if (await getJob(mid)) lo = mid; else hi = mid;
+/** The newest job that has an account, looking back past any that couldn't be created. */
+export async function latestJob(chain, lookBack = 10) {
+  const n = await chain.getJobCount();
+  for (let id = n - 1; id >= 0 && id >= n - lookBack; id--) {
+    const j = await chain.getJob(id);
+    if (j) return j;
   }
-  return lo;
+  return null;
 }
 
 export async function sha256Hex(bytes) {

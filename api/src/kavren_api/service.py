@@ -23,15 +23,13 @@ from kavren_core.spec import load_spec
 from kavren_core.templates import get_template, select_template
 
 from . import nep413
-from .chain import Chain
+from .chain import Chain, is_final, is_passed
 from .config import Settings
 from . import attest
 from .db import challenges, drafts, jobs, provenance_checks, sessions, submission_provenance, submissions
 from .storage import Storage
 
 log = logging.getLogger("kavren.service")
-
-FINAL = ("Passed", "Refunded")
 
 
 class ApiError(Exception):
@@ -337,7 +335,7 @@ class Service:
         j, d = self._job_and_draft(job_id)
         if caller not in (j["owner_id"], j["buyer_agent"]):
             raise ApiError(403, "only the job's owner or buyer agent")
-        if j["status"] != "Passed":
+        if not is_passed(j["status"]):
             raise ApiError(409, "job has not passed")
         passed = next(v for v in j["verdicts"] if v["verdict"] == "PASS")
         sub = self._file(f"jobs/{job_id}/sub-{passed['seq']}.csv", d)
@@ -351,7 +349,7 @@ class Service:
         j, d = self._job_and_draft(job_id)
         if caller not in (j["owner_id"], j["buyer_agent"]):
             raise ApiError(403, "only the job's owner or buyer agent")
-        if j["status"] not in FINAL:
+        if not is_final(j["status"]):
             raise ApiError(409, "audit files are available once the job is final")
         if what == "work":
             return self._file(f"drafts/{d.draft_id}/work.csv", d)
@@ -362,7 +360,7 @@ class Service:
     def get_reveal(self, job_id: int) -> bytes:
         """Public once the job is final: the opened canary commitment."""
         j, d = self._job_and_draft(job_id)
-        if j["status"] not in FINAL:
+        if not is_final(j["status"]):
             raise ApiError(409, "canaries stay secret until the job is final")
         return bytes(d.canary_bytes)
 
@@ -438,7 +436,12 @@ class Service:
             rows = c.execute(select(jobs).where(jobs.c.revealed_tx.is_(None))).fetchall()
         for r in rows:
             j = self.chain.get_job(r.job_id)
-            if not j or j["status"] not in FINAL:
+            if not j or not is_final(j["status"]):
+                continue
+            try:
+                self._sync_if_missed(r.job_id, j)
+            except Exception as e:  # retried next pass; a revealed job is never looked at again
+                out.append({"job_id": r.job_id, "error": f"sync: {str(e)[:200]}"})
                 continue
             if j.get("canaries_revealed"):
                 tx = "already-revealed"
@@ -454,6 +457,16 @@ class Service:
                     revealed_tx=tx, final_seen_at=r.final_seen_at or self.now()))
             out.append({"job_id": r.job_id, "revealed_tx": tx})
         return out
+
+    def _sync_if_missed(self, job_id: int, j: dict) -> None:
+        """A PASS lands in the job's account first; the hub hears of it in a later step. If that step
+        was lost, the budget would keep an open-job slot for nothing, so ask the hub to look again."""
+        if not is_passed(j["status"]):
+            return
+        ref = self.chain.get_job_ref(job_id)
+        if ref and ref["phase"] == "Active":
+            log.warning("job %s passed but the hub still lists it as active; syncing", job_id)
+            self.chain.sync_job(job_id)
 
     def apply_retention(self) -> list[str]:
         """Delete private job files N days after a job is final, and unused drafts after N days."""

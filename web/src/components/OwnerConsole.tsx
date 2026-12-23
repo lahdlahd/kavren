@@ -3,8 +3,8 @@ import "@near-wallet-selector/modal-ui/styles.css";
 import type { WalletSelector } from "@near-wallet-selector/core";
 import type { WalletSelectorModal } from "@near-wallet-selector/modal-ui";
 import { useCallback, useEffect, useState } from "react";
-import { CONTRACT_ID, DEFAULT_AGENT, NETWORK, accountUrl, chain, txUrl } from "@/lib/config";
-import { fmtTime, nearToYocto, yoctoToNear, type Budget, type Config } from "@/lib/near.mjs";
+import { CONTRACT_ID, DEFAULT_AGENT, DEFAULT_EVALUATOR, NETWORK, accountUrl, chain, txUrl } from "@/lib/config";
+import { fmtTime, nearToYocto, yoctoToNear, type Budget, type Limits } from "@/lib/near.mjs";
 import { EMPTY_FORM, formToPolicy, policyToForm, type PolicyForm } from "@/lib/policy.mjs";
 
 const TGAS = 10n ** 12n;
@@ -19,7 +19,9 @@ export function OwnerConsole() {
   const [account, setAccount] = useState<string | null>(null);
   const [agent, setAgent] = useState(DEFAULT_AGENT);
   const [budget, setBudget] = useState<Budget | null | undefined>(undefined);
-  const [config, setConfig] = useState<Config | null>(null);
+  const [limits, setLimits] = useState<Limits | null>(null);
+  const [room, setRoom] = useState<bigint | null>(null); // what the protocol can still take before its fixed total
+  const [stopped, setStopped] = useState(false);
   const [form, setForm] = useState<PolicyForm>(EMPTY_FORM);
   const [fund, setFund] = useState("");
   const [withdraw, setWithdraw] = useState("");
@@ -41,7 +43,8 @@ export function OwnerConsole() {
       pick(s.store.getState());
       sub = s.store.observable.subscribe(pick);
     })().catch((e) => setNotice({ tone: "fail", text: `Couldn't start the wallet connector: ${e.message}` }));
-    chain.getConfig().then(setConfig).catch(() => setConfig(null));
+    chain.getLimits().then(setLimits).catch(() => setLimits(null));
+    chain.isStopped().then(setStopped).catch(() => setStopped(false));
     return () => sub?.unsubscribe();
   }, []);
 
@@ -49,10 +52,11 @@ export function OwnerConsole() {
     if (!account || !agent) return;
     setBudget(undefined);
     try {
-      const b = await chain.getBudget(account, agent.trim());
+      const [b, t, l] = await Promise.all([chain.getBudget(account, agent.trim()), chain.getTotals(), chain.getLimits()]);
+      setRoom(BigInt(l.max_total_held) - BigInt(t.budgets) - BigInt(t.escrow));
       setBudget(b);
       if (b) setForm(policyToForm(b.policy));
-      else setForm({ ...EMPTY_FORM, expiresAt: new Date(Date.now() + 30 * 86400e3).toISOString().slice(0, 10) });
+      else setForm({ ...EMPTY_FORM, evaluator: DEFAULT_EVALUATOR, expiresAt: new Date(Date.now() + 30 * 86400e3).toISOString().slice(0, 10) });
     } catch (e) {
       setBudget(null);
       setNotice({ tone: "fail", text: `Couldn't read the budget from NEAR: ${(e as Error).message}` });
@@ -73,6 +77,8 @@ export function OwnerConsole() {
       });
       const failure = out && (out.status as { Failure?: unknown })?.Failure;
       if (failure) throw new Error(JSON.stringify(failure));
+      const value = (out?.status as { SuccessValue?: string } | undefined)?.SuccessValue;
+      if (value && atob(value) === "false") throw new Error("the transfer bounced, and the money is back in the budget");
       setNotice({ tone: "pass", text: `${label}: done.`, tx: out?.transaction?.hash });
       await refresh();
     } catch (e) {
@@ -83,7 +89,7 @@ export function OwnerConsole() {
   }
 
   function policyOrErrors() {
-    const r = formToPolicy(form, config, Date.now() / 1000);
+    const r = formToPolicy(form, limits, Date.now() / 1000, [account ?? "", agent.trim()]);
     setErrors(r.errors ?? {});
     return r.policy;
   }
@@ -93,6 +99,7 @@ export function OwnerConsole() {
     const policy = policyOrErrors();
     let yocto: string;
     try { yocto = nearToYocto(fund); } catch (err) { setErrors((x) => ({ ...x, fund: (err as Error).message })); return; }
+    if (room !== null && BigInt(yocto) > room) { setErrors((x) => ({ ...x, fund: `KAVREN can take ${yoctoToNear(room, 2)} more NEAR right now: it never holds more than a fixed total` })); return; }
     if (!policy) return;
     send(`Add ${fund} NEAR`, "fund_budget", { agent_id: agent.trim(), policy }, BigInt(yocto), 50n);
   }
@@ -134,6 +141,7 @@ export function OwnerConsole() {
 
   return (
     <>
+      {stopped && <div className="notice" data-tone="fail" role="status">KAVREN has stopped taking new jobs and deposits on this contract. Running jobs finish normally, and you can withdraw your balance below.</div>}
       <div className="panel">
         <p>Signed in as <a className="mono" href={accountUrl(account)}>{account}</a>.{" "}
           <button className="secondary" style={{ padding: "0.2rem 0.6rem", fontSize: "0.9rem" }}
@@ -149,6 +157,7 @@ export function OwnerConsole() {
           <dl className="hashes" style={{ fontSize: "1rem", marginTop: "1.25rem" }}>
             <dt>Unlocked balance</dt><dd style={{ fontFamily: "var(--sans)" }}>{yoctoToNear(budget.balance)} NEAR</dd>
             <dt>Jobs running</dt><dd style={{ fontFamily: "var(--sans)" }}>{budget.open_jobs} of {budget.policy.max_open_jobs} allowed</dd>
+            <dt>Spent today</dt><dd style={{ fontFamily: "var(--sans)" }}>{yoctoToNear(budget.spend_day === Math.floor(Date.now() / 86400e3) ? budget.spent_today : "0")} of {yoctoToNear(budget.policy.max_per_day)} NEAR (resets at midnight UTC)</dd>
             <dt>Agent</dt><dd style={{ fontFamily: "var(--sans)" }}>{budget.revoked ? "Revoked: can't create new jobs" : "Allowed to hire"}</dd>
             <dt>Rules expire</dt><dd style={{ fontFamily: "var(--sans)" }}>{fmtTime(budget.policy.expires_at)}</dd>
           </dl>
@@ -165,14 +174,16 @@ export function OwnerConsole() {
         <h2>Rules the agent must follow</h2>
         <p className="muted small" style={{ marginTop: "0.5rem" }}>The contract enforces these on every job the agent creates.</p>
         <div className="row2">
-          {f("maxPerJob", "Most it may pay per job (NEAR)")}
-          {f("maxOpenJobs", "Jobs running at once")}
+          {f("maxPerJob", "Most it may pay per job (NEAR)", limits ? `At most ${yoctoToNear(limits.max_job_amount)}` : undefined)}
+          {f("maxPerDay", "Most it may spend per day (NEAR)", "Refunds don't give it back until the next day")}
         </div>
+        {f("maxOpenJobs", "Jobs running at once")}
         {f("providers", "Providers it may hire", "NEAR accounts, separated by commas")}
+        {f("evaluator", "Evaluator", "The account that judges the work. Its verdict decides who gets the money, so name one you trust")}
         {f("templates", "Job types", "Template IDs, separated by commas, e.g. contacts-v1")}
         <div className="row2">
-          {f("maxDeadlineHours", "Longest job deadline (hours)")}
-          {f("maxAttempts", "Attempts per job", config ? `1 to ${config.max_attempts_cap}` : undefined)}
+          {f("maxDeadlineHours", "Longest job deadline (hours)", limits ? `At most ${limits.max_deadline_secs / 3600}` : undefined)}
+          {f("maxAttempts", "Attempts per job", limits ? `1 to ${limits.max_attempts}` : undefined)}
         </div>
         {f("expiresAt", "Rules expire on", "After this date the agent can't create jobs", "date")}
         <div className="actions">
@@ -182,9 +193,9 @@ export function OwnerConsole() {
         <div className="field">
           <label htmlFor="fund">Amount (NEAR)</label>
           <input id="fund" type="text" inputMode="decimal" placeholder="Type an amount" value={fund} aria-invalid={!!errors.fund} onChange={(e) => setFund(e.target.value)} />
-          <span className={errors.fund ? "error" : "hint"}>{errors.fund ?? "Saves the rules above at the same time. A small part pays for on-chain storage."}</span>
+          <span className={errors.fund ? "error" : "hint"}>{errors.fund ?? (budget ? "Saves the rules above at the same time." : "Saves the rules above at the same time. A new budget pays 0.03 NEAR for on-chain storage.")}</span>
         </div>
-        <div className="actions"><button type="submit" disabled={!!busy || !fund.trim()}>{busy?.startsWith("Add") ? "Waiting for wallet…" : fund.trim() ? `Add ${fund.trim()} NEAR` : "Add funds"}</button></div>
+        <div className="actions"><button type="submit" disabled={!!busy || stopped || !fund.trim()}>{busy?.startsWith("Add") ? "Waiting for wallet…" : fund.trim() ? `Add ${fund.trim()} NEAR` : "Add funds"}</button></div>
       </form>
 
       {budget && (

@@ -93,6 +93,17 @@ jobs:
           echo "KAVREN_V1_WASM=$PWD/target/near" >> "$GITHUB_ENV"
       - name: simulator tests (real VM, many accounts, injected failures)
         run: cd contract-v1/sim-tests && cargo test --locked --no-fail-fast -- --nocapture
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: agents, API and evaluator against the compiled contracts
+        run: |
+          set -o pipefail
+          pip install -e kavren_core -e api -e 'agents[test]'
+          (cd contract-v1/sim-tests && cargo build --locked --bin sim-server)
+          export KAVREN_V1_SIM="$PWD/contract-v1/sim-tests/target/debug/sim-server"
+          cd agents && pytest -q -rs tests/test_real_contracts.py | tee /tmp/real.txt
+          ! grep -q skipped /tmp/real.txt
       - name: sandbox tests (real node, real access keys, hub with no keys)
         run: cd contract-v1/sandbox-tests && cargo test --locked -- --test-threads=1 --nocapture
 
