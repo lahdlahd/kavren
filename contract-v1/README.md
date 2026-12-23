@@ -34,6 +34,8 @@ A job account has no access keys, and its code is fixed by hash. The escrow has 
 | `sync_job` | **anyone** | repairs the hub's books if the report after a PASS was missed. The evaluator does this automatically |
 | `stop_new_jobs` | guardian | 1 yocto, one way |
 
+The hub's calls to a job carry borsh arguments, not JSON. That keeps a JSON parser out of the job contract, whose size sets the publishing cost (73 KB, about 7.3 NEAR). Results, events and views are JSON everywhere.
+
 Agents call the hub, not the job, because a function-call key works on one contract only. The hub passes on who called, and the job decides whether they may.
 
 `get_job` on the job account returns the same fields as the testnet contract's `get_job`. New statuses: `Paying`, `Paid`, `Refunding`. As before, `Passed` means **released**, not paid.
@@ -68,4 +70,4 @@ cd sim-tests && KAVREN_V1_WASM=../target/near cargo test -- --nocapture
 - **`sim-tests/`** runs the compiled contracts in NEAR's own virtual machine, across separate accounts, and compares the books with real balances. It covers every rule, failed steps, 150 races in random order, every gas amount from 1 to 100 TGas, the largest sizes allowed, and 40 random histories.
 - **`../agents/tests/test_real_contracts.py`** runs the real agents, API and evaluator against these compiled contracts, including the attack gallery, through `sim-tests`' `sim-server`.
 - **`sandbox-tests/`** runs on a real local NEAR node with real access keys and a hub whose keys have been deleted. It runs in CI.
-- **Planted bugs:** 25 deliberate bugs were added one at a time (skipped checks, double payments, open callbacks, undercharged storage), and the simulator suite failed on every one. The first run missed four, and tests were added for them.
+- **Planted bugs:** 27 deliberate bugs were added one at a time (skipped checks, double payments, open callbacks, undercharged storage), and the simulator suite failed on every one. The first run missed four, and tests were added for them.

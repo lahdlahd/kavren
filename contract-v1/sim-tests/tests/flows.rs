@@ -121,13 +121,14 @@ fn only_the_named_parties_act_and_only_through_the_hub() {
         refused!(w.call(who, HUB, "submit_work", json!({ "job_id": id, "output_hash": h('a') }), 0), "only the job's provider");
     }
     // straight to the job account, claiming to be the provider or evaluator
-    refused!(w.call("evil.near", &j, "submit_work", json!({ "caller": "provider.near", "output_hash": h('a') }), 0), "only through the hub");
+    refused!(w.call_raw("evil.near", &j, "submit_work", borsh::to_vec(&("provider.near", h('a'))).unwrap()), "only through the hub");
     submit(&mut w, id, 'a').json();
     for who in ["evil.near", "provider.near", "agent.near", "owner.near", "guardian.near"] {
         refused!(w.call(who, HUB, "submit_verdict", verdict_args(id, 1, 'a', "PASS"), 0), "only the job's evaluator");
     }
-    let direct = json!({ "caller": "evaluator.near", "seq": 1, "output_hash": h('a'), "verdict": "PASS", "report_hash": h('e') });
-    refused!(w.call("provider.near", &j, "submit_verdict", direct, 0), "only through the hub");
+    let direct = borsh::to_vec(&("evaluator.near", 1u32, h('a'), 0u8, h('e'))).unwrap(); // 0 = PASS
+    refused!(w.call_raw("provider.near", &j, "submit_verdict", direct), "only through the hub");
+    refused!(w.call_raw("evil.near", &j, "reveal_canaries", borsh::to_vec(&("evaluator.near", b"x".to_vec())).unwrap()), "only through the hub");
     refused!(w.call("evil.near", HUB, "reveal_canaries", json!({ "job_id": id, "blob": REVEAL }), 0), "only the job's evaluator");
     refused!(reveal(&mut w, id), "job not final");
     refused!(w.call("evil.near", HUB, "submit_work", json!({ "job_id": 99, "output_hash": h('a') }), 0), "no such job");
@@ -166,12 +167,14 @@ fn a_fake_job_account_cannot_touch_the_hub() {
     let code = *w.codes.iter().find(|(_, c)| c.code() == job_wasm().as_slice()).unwrap().0;
     w.account("j0.evil.near", 10 * NEAR);
     w.accounts.get_mut("j0.evil.near").unwrap().code = Some(code);
-    let terms = json!({ "terms": {
-        "job_id": 0, "owner_id": "owner.near", "buyer_agent": "agent.near", "provider_id": "evil.near", "evaluator_id": "evil.near",
-        "amount": yocto(NEAR), "template_id": "contacts-v1", "spec_json": SPEC, "draft_id": "d", "input_hash": h('1'), "work_hash": h('2'),
-        "canary_commitment": h('3'), "created_at": T0, "deadline": T0, "max_attempts": 1, "eval_window_secs": 1 } });
-    refused!(w.call("owner.near", "j0.evil.near", "new", terms.clone(), 0), "only the hub that owns this name");
-    w.call("evil.near", "j0.evil.near", "new", terms, 0).json();
+    // JobTerms, field by field
+    let terms = borsh::to_vec(&(
+        (0u64, "owner.near", "agent.near", "evil.near", "evil.near", NEAR, "contacts-v1", SPEC),
+        ("d", h('1'), h('2'), h('3'), T0, T0, 1u8, 1u64),
+    ))
+    .unwrap();
+    refused!(w.call_raw("owner.near", "j0.evil.near", "new", terms.clone()), "only the hub that owns this name");
+    w.call_raw("evil.near", "j0.evil.near", "new", terms).json();
     // its "hub" is evil.near, which has no contract: the refund goes nowhere and bounces
     assert_eq!(w.call("evil.near", "j0.evil.near", "refund", json!({}), 0).json(), json!(false));
     assert_eq!(phase(&mut w, id), "Active");
@@ -415,4 +418,16 @@ fn a_refund_of_the_wrong_amount_is_refused() {
     let other = create(&mut w, NEAR);
     refused!(w.call(&job_id(id), HUB, "job_refunded", json!({ "job_id": other }), NEAR), "only the job's own account");
     check(&mut w, ONE);
+}
+
+#[test]
+fn a_reveal_must_open_the_commitment() {
+    let mut w = setup();
+    let id = create(&mut w, NEAR);
+    submit(&mut w, id, 'a').json();
+    verdict(&mut w, id, 1, 'a', "PASS").json();
+    let blob = |b: &str| json!({ "job_id": id, "blob": b });
+    refused!(w.call("evaluator.near", HUB, "reveal_canaries", blob("e30="), 0), "reveal does not match commitment");
+    refused!(w.call("evaluator.near", HUB, "reveal_canaries", blob(&"AAAA".repeat(5462)), 0), "reveal too large");
+    reveal(&mut w, id).json();
 }

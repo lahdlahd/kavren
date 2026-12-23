@@ -410,7 +410,7 @@ impl Hub {
 
         // One batch: either the account exists, funded and initialised, or nothing happened
         // and the money comes back here.
-        let new_args = args_json(&terms);
+        let new_args = to_job(&terms);
         Promise::new(self.job_account(job_id))
             .create_account()
             .transfer(NearToken::from_yoctonear(terms.amount.0 + reserve))
@@ -433,7 +433,7 @@ impl Hub {
 
     pub fn submit_work(&mut self, job_id: u64, output_hash: String) -> Promise {
         self.active(job_id);
-        let a = args(json!({ "caller": env::predecessor_account_id(), "output_hash": output_hash }));
+        let a = to_job(&(env::predecessor_account_id(), output_hash));
         self.call_job(job_id, "submit_work", a, GAS_JOB_CALL)
     }
 
@@ -447,15 +447,13 @@ impl Hub {
 
     pub fn submit_verdict(&mut self, job_id: u64, seq: u32, output_hash: String, verdict: Verdict, report_hash: String) -> Promise {
         self.active(job_id);
-        let a = args(json!({
-            "caller": env::predecessor_account_id(), "seq": seq, "output_hash": output_hash, "verdict": verdict, "report_hash": report_hash
-        }));
+        let a = to_job(&(env::predecessor_account_id(), seq, output_hash, verdict, report_hash));
         self.call_job(job_id, "submit_verdict", a, GAS_JOB_CALL).then(self.callback("on_status", json!({ "job_id": job_id })))
     }
 
     pub fn reveal_canaries(&mut self, job_id: u64, blob: Base64VecU8) -> Promise {
         self.job(job_id);
-        let a = args(json!({ "caller": env::predecessor_account_id(), "blob": blob }));
+        let a = to_job(&(env::predecessor_account_id(), blob.0));
         self.call_job(job_id, "reveal_canaries", a, GAS_JOB_REVEAL)
     }
 
@@ -677,8 +675,9 @@ impl Hub {
     }
 }
 
-fn args_json(terms: &JobTerms) -> Vec<u8> {
-    args(json!({ "terms": terms }))
+/// Arguments for the job contract are borsh, which keeps JSON parsing (and its size) out of it.
+fn to_job(args: &impl borsh::BorshSerialize) -> Vec<u8> {
+    borsh::to_vec(args).unwrap_or_else(|_| env::panic_str("args"))
 }
 
 /// Everything the job account will ever store, including a verdict for every attempt.

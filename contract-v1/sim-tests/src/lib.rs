@@ -208,6 +208,15 @@ impl World {
         Tx { result: self.result(id).expect("unresolved"), execs: self.execs[start..].to_vec() }
     }
 
+    /// A call with raw argument bytes (the job contract takes borsh, not JSON).
+    pub fn call_raw(&mut self, from: &str, to: &str, method: &str, args: Vec<u8>) -> Tx {
+        let start = self.execs.len();
+        let act = Act::Call { method: method.into(), args, deposit: 0, gas: 100 * TGAS };
+        let id = self.push(from, from, to, vec![act], vec![]);
+        self.drain();
+        Tx { result: self.result(id).expect("unresolved"), execs: self.execs[start..].to_vec() }
+    }
+
     pub fn view(&mut self, to: &str, method: &str, args: Value) -> Value {
         let mut acc = self.accounts.get(to).unwrap_or_else(|| panic!("no account {to}")).clone();
         let (r, _) = self.vm(&mut acc, to, "viewer", "viewer", method, args.to_string().as_bytes(), 0, 300 * TGAS, &Vec::new().into(), true);

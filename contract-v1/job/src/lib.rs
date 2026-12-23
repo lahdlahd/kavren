@@ -8,6 +8,8 @@
 //!
 //! Work, verdicts and reveals arrive through the hub, because a function-call key works on
 //! one contract only. The hub passes on who called it; this contract decides if they may.
+//! Its arguments are borsh, not JSON: publishing this code costs 10 NEAR per 100 KB, and a
+//! JSON parser would more than double it. Results, events and `get_job` are still JSON.
 //!
 //! Time (UNIX seconds, boundaries never overlap):
 //!   submit allowed      iff now <  deadline
@@ -16,9 +18,7 @@
 //!   evaluator-timeout   iff now >= submitted_at + eval_window_secs
 
 use kavren_v1_types::{is_hash, job_account_name, now, JobStatus, JobTerms, Verdict};
-use near_sdk::json_types::Base64VecU8;
-use near_sdk::serde_json::json;
-use near_sdk::{env, near, require, AccountId, Gas, NearToken, PanicOnDefault, Promise, PromiseError};
+use near_sdk::{borsh, env, near, require, AccountId, Gas, NearToken, PanicOnDefault, Promise, PromiseError};
 
 pub const MAX_REVEAL_BYTES: usize = 16 * 1024;
 
@@ -86,7 +86,7 @@ impl JobAccount {
     /// Called by the hub in the same batch that creates this account and funds it.
     /// The name check ties the account to the hub that created it.
     #[init]
-    pub fn new(terms: JobTerms) -> Self {
+    pub fn new(#[serializer(borsh)] terms: JobTerms) -> Self {
         let hub_id = env::predecessor_account_id();
         require!(env::current_account_id().as_str() == job_account_name(terms.job_id, &hub_id), "only the hub that owns this name");
         require!(env::account_balance().as_yoctonear() > terms.amount.0, "job account is not funded");
@@ -105,7 +105,7 @@ impl JobAccount {
 
     // ------------------------------------------------------- forwarded by the hub
 
-    pub fn submit_work(&mut self, caller: AccountId, output_hash: String) -> u32 {
+    pub fn submit_work(&mut self, #[serializer(borsh)] caller: AccountId, #[serializer(borsh)] output_hash: String) -> u32 {
         self.only_hub();
         require!(caller == self.terms.provider_id, "only the job's provider");
         require!(is_hash(&output_hash), "output_hash must be 64 lowercase hex");
@@ -122,7 +122,14 @@ impl JobAccount {
     }
 
     /// Returns the new status, so the hub can close the job in its own books.
-    pub fn submit_verdict(&mut self, caller: AccountId, seq: u32, output_hash: String, verdict: Verdict, report_hash: String) -> JobStatus {
+    pub fn submit_verdict(
+        &mut self,
+        #[serializer(borsh)] caller: AccountId,
+        #[serializer(borsh)] seq: u32,
+        #[serializer(borsh)] output_hash: String,
+        #[serializer(borsh)] verdict: Verdict,
+        #[serializer(borsh)] report_hash: String,
+    ) -> JobStatus {
         self.only_hub();
         require!(caller == self.terms.evaluator_id, "only the job's evaluator");
         require!(is_hash(&report_hash), "report_hash must be 64 lowercase hex");
@@ -145,13 +152,13 @@ impl JobAccount {
 
     /// Open the canary commitment once the job can no longer be worked on. The blob is
     /// checked against the commitment and not stored (it stays public in the transaction).
-    pub fn reveal_canaries(&mut self, caller: AccountId, blob: Base64VecU8) {
+    pub fn reveal_canaries(&mut self, #[serializer(borsh)] caller: AccountId, #[serializer(borsh)] blob: Vec<u8>) {
         self.only_hub();
         require!(caller == self.terms.evaluator_id, "only the job's evaluator");
         require!(self.status.is_passed() || self.status == JobStatus::Refunded, "job not final");
         require!(!self.canaries_revealed, "already revealed");
-        require!(blob.0.len() <= MAX_REVEAL_BYTES, "reveal too large");
-        require!(hash_matches(&env::sha256(&blob.0), &self.terms.canary_commitment), "reveal does not match commitment");
+        require!(blob.len() <= MAX_REVEAL_BYTES, "reveal too large");
+        require!(hash_matches(&env::sha256(&blob), &self.terms.canary_commitment), "reveal does not match commitment");
         self.canaries_revealed = true;
         Event::CanariesRevealed { job_id: self.terms.job_id, canary_commitment: self.terms.canary_commitment.clone() }.emit();
     }
@@ -181,13 +188,13 @@ impl JobAccount {
         Promise::new(self.hub_id.clone())
             .function_call(
                 "job_refunded",
-                json!({ "job_id": self.terms.job_id }).to_string().into_bytes(),
+                refund_args(self.terms.job_id),
                 NearToken::from_yoctonear(self.terms.amount.0),
                 GAS_HUB_REFUNDED,
             )
             .then(Promise::new(env::current_account_id()).function_call(
                 "on_refunded",
-                json!({ "was": was, "reason": reason }).to_string().into_bytes(),
+                borsh::to_vec(&(was, reason)).unwrap_or_else(|_| env::panic_str("args")),
                 NearToken::from_near(0),
                 GAS_CALLBACK,
             ))
@@ -209,7 +216,7 @@ impl JobAccount {
     }
 
     #[private]
-    pub fn on_refunded(&mut self, was: JobStatus, reason: String) -> bool {
+    pub fn on_refunded(&mut self, #[serializer(borsh)] was: JobStatus, #[serializer(borsh)] reason: String) -> bool {
         require!(self.status == JobStatus::Refunding, "no refund in flight");
         let ok = transfer_succeeded();
         if ok {
@@ -262,6 +269,14 @@ impl JobAccount {
 fn transfer_succeeded() -> bool {
     require!(env::promise_results_count() == 1, "expected one promise result");
     !matches!(env::promise_result_checked(0, 64), Err(PromiseError::Failed))
+}
+
+/// `{"job_id":N}`: the hub takes JSON arguments.
+fn refund_args(job_id: u64) -> Vec<u8> {
+    let mut s = String::from("{\"job_id\":");
+    s.push_str(&job_id.to_string());
+    s.push('}');
+    s.into_bytes()
 }
 
 fn hash_matches(hash: &[u8], hex: &str) -> bool {
