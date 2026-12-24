@@ -5,7 +5,7 @@
     python3 scripts/new_agent_key.py provider-agent
     python3 scripts/new_agent_key.py claude-buyer     (an outside agent using kavren-mcp)
 
-- The private key is written ONLY to ~/.kavren/v1/<role>.env (outside the repo;
+- The private key is written ONLY to ~/.kavren/v2/<role>.env (outside the repo;
   folder mode 0700, file mode 0600). It is never printed.
 - The PUBLIC key is printed together with the exact PowerShell command that the
   account holder runs to attach it as a function-call key, limited to the KAVREN
@@ -22,8 +22,8 @@ from pathlib import Path
 import base58
 from nacl.signing import SigningKey
 
-# the v1 hub; job accounts are created under it and need no keys
-CONTRACT = os.environ.get("KAVREN_CONTRACT_ID", "v1.lahd-kavren.testnet")
+# the current testnet hub; job accounts are created under it and need no keys
+CONTRACT = os.environ.get("KAVREN_CONTRACT_ID", "v2.lahd-kavren.testnet")
 PARENT = os.environ.get("KAVREN_PARENT_ACCOUNT", "lahd-kavren.testnet")
 
 NETWORK = "mainnet" if CONTRACT.endswith(".near") else "testnet"
@@ -44,7 +44,7 @@ def main() -> None:
     id_var, key_var, methods = ROLES[a.role]
     account = f"{a.role}.{PARENT}"
 
-    d = Path.home() / ".kavren" / "v1"
+    d = Path(os.environ.get("KAVREN_KEY_DIR", "~/.kavren/v2")).expanduser()
     d.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(d.parent, 0o700)
     os.chmod(d, 0o700)

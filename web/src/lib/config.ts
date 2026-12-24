@@ -2,7 +2,7 @@
 import { defaultRpcs, makeChain } from "./near.mjs";
 
 // The hub. The network follows from its name, so the two can never disagree.
-export const CONTRACT_ID = process.env.NEXT_PUBLIC_CONTRACT_ID || "v1.lahd-kavren.testnet";
+export const CONTRACT_ID = process.env.NEXT_PUBLIC_CONTRACT_ID || "v2.lahd-kavren.testnet";
 export const NETWORK: "testnet" | "mainnet" = CONTRACT_ID.endsWith(".near") ? "mainnet" : "testnet";
 export const DEFAULT_AGENT = process.env.NEXT_PUBLIC_DEFAULT_AGENT || "buyer-agent.lahd-kavren.testnet";
 // Who judges jobs on this service: the starting value in the owner's rules.

@@ -5,6 +5,7 @@ edition = "2021"
 description = "KAVREN v1 hub contract"
 license = "MIT"
 publish = false
+repository = "https://github.com/lahdlahd/kavren"
 
 [lib]
 crate-type = ["cdylib", "rlib"]
@@ -12,3 +13,10 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 near-sdk = "=5.30.0"
 kavren-v1-types = { path = "../types" }
+
+# NEP-330: the environment that builds the file we deploy. The image is identified by its digest.
+[package.metadata.near.reproducible_build]
+image = "sourcescan/cargo-near:0.21.1-rust-1.96.1"
+image_digest = "sha256:86bd27dd489aeb2f5004a7507d3699c045ce2f59f5287e201002966040da4a7d"
+passed_env = []
+container_build_command = ["cargo", "near", "build", "non-reproducible-wasm", "--locked", "--no-abi"]

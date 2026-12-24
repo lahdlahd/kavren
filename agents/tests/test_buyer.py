@@ -344,7 +344,7 @@ def test_rpc_race_noise_is_dropped_but_real_errors_are_kept():
 # ---------------------------------------------------------------- v1 guards
 def test_daily_cap_makes_the_agent_wait_until_the_next_day(world):
     w = world
-    w["contract"].budgets[(OWNER, BUYER)]["policy"]["max_per_day"] = str(240 * 10**21)
+    w["contract"].budgets[(OWNER, BUYER)]["policy"]["max_per_day"] = str(265 * 10**21)  # one job and its fee
     for n in ("a.csv", "b.csv"):
         (w["agent"].inbox / n).write_bytes(INPUT)
     ev = w["agent"].tick()

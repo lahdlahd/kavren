@@ -11,6 +11,7 @@ Uses only public RPC; no keys. Run from ~/kavren:
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -40,7 +41,7 @@ def main() -> None:
     contract = re.search(r"against `([^`]+)`", text).group(1)
     parent = contract.split(".", 1)[1]
     senders = [f"buyer-agent.{parent}", f"provider-agent.{parent}", f"evaluator.{parent}", parent]
-    stranger = Path("~/.kavren/v1/stranger.env").expanduser()
+    stranger = Path(os.environ.get("KAVREN_KEY_DIR", "~/.kavren/v2"), "stranger.env").expanduser()
     if stranger.exists():
         senders += [ln.split("=", 1)[1] for ln in stranger.read_text().splitlines() if ln.startswith("STRANGER_ACCOUNT_ID=")]
     rpc = NearChain("", contract)

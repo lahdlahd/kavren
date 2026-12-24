@@ -6,15 +6,16 @@
 #   scripts/v1_testnet.sh api-only          the same without the evaluator (for the timeout drill)
 #   scripts/v1_testnet.sh serve-delete-now  the same, deleting private files as soon as a job ends (for the deletion drill)
 #   scripts/v1_testnet.sh provider          the provider agent
-#   scripts/v1_testnet.sh buyer             the buyer agent (drop CSV files into ~/kavren-v1-demo/inbox)
+#   scripts/v1_testnet.sh buyer             the buyer agent (drop CSV files into ~/kavren-v2-demo/inbox)
 #
-# Keys are read from ~/.kavren/v1/*.env. Data lives in ~/.kavren-v1-testnet, apart from everything else.
+# Keys are read from ~/.kavren/v2/*.env. Data lives in ~/.kavren-v2-testnet, apart from everything else.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-HUB="${KAVREN_CONTRACT_ID:-v1.lahd-kavren.testnet}"
+HUB="${KAVREN_CONTRACT_ID:-v2.lahd-kavren.testnet}"
 case "$HUB" in *.testnet) ;; *) echo "refusing: $HUB is not on testnet" >&2; exit 1 ;; esac
-KEYS="$HOME/.kavren/v1"
-DATA="${KAVREN_DATA_DIR:-$HOME/.kavren-v1-testnet}"
+export KAVREN_KEY_DIR="${KAVREN_KEY_DIR:-$HOME/.kavren/v2}"
+KEYS="$KAVREN_KEY_DIR"
+DATA="${KAVREN_DATA_DIR:-$HOME/.kavren-v2-testnet}"
 PY=.venv/bin/python
 export KAVREN_API_URL="${KAVREN_API_URL:-http://127.0.0.1:8000}"
 
@@ -46,7 +47,7 @@ case "${1:-}" in
   api-only) service_env; exec $PY -m uvicorn kavren_api.main:create_app --factory --host 127.0.0.1 --port 8000 ;;
   provider) exec .venv/bin/kavren-provider ;;
   buyer)
-    export INBOX_DIR="$HOME/kavren-v1-demo/inbox" OUTBOX_DIR="$HOME/kavren-v1-demo/outbox"
+    export INBOX_DIR="$HOME/kavren-v2-demo/inbox" OUTBOX_DIR="$HOME/kavren-v2-demo/outbox"
     mkdir -p "$INBOX_DIR" "$OUTBOX_DIR"
     exec .venv/bin/kavren-buyer ;;
   *) sed -n '2,13p' "$0"; exit 1 ;;

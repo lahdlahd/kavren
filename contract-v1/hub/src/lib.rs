@@ -63,7 +63,8 @@ const GAS_CALLBACK: Gas = Gas::from_tgas(8);
 #[derive(Clone, Debug, PartialEq)]
 pub struct Policy {
     pub max_per_job: U128,
-    /// Most the agent may commit per UTC day. Refunds don't give it back.
+    /// Most the agent may take out of the budget per UTC day: payments plus every job's
+    /// storage. Refunds don't give it back.
     pub max_per_day: U128,
     pub max_open_jobs: u32,
     pub allowed_templates: Vec<String>,
@@ -359,10 +360,6 @@ impl Hub {
         require!(p.allowed_providers.contains(&args.provider_id), "provider not allowed by policy");
         require!(args.amount.0 > 0, "amount must be > 0");
         require!(args.amount.0 <= p.max_per_job.0.min(MAX_JOB_AMOUNT), "amount exceeds max_per_job");
-        let today = t / DAY;
-        let spent = if budget.spend_day == today { budget.spent_today } else { U128(0) };
-        let spent = add(spent, args.amount.0);
-        require!(spent.0 <= p.max_per_day.0, "max_per_day reached");
         require!(args.deadline >= t + MIN_DEADLINE_SECS, "deadline too soon");
         require!(args.deadline <= t + p.max_deadline_secs, "deadline too far");
         require!(args.max_attempts >= 1 && args.max_attempts <= p.max_attempts, "max_attempts out of range");
@@ -398,6 +395,10 @@ impl Hub {
         let reserve = storage_price(job_storage_bytes(&terms));
         let total = terms.amount.0 + reserve + index_cost;
         require!(budget.balance.0 >= total, "insufficient budget for amount + storage");
+        // Storage counts too: otherwise an agent could burn the whole budget on tiny jobs in a day.
+        let today = t / DAY;
+        let spent = add(if budget.spend_day == today { budget.spent_today } else { U128(0) }, total);
+        require!(spent.0 <= budget.policy.max_per_day.0, "max_per_day reached");
 
         let b = self.budgets.get_mut(&key).unwrap();
         b.balance = sub(b.balance, total);
@@ -425,7 +426,7 @@ impl Hub {
     /// Anyone may ask for a refund; the job account decides whether a condition holds. The
     /// money returns to the owner's budget, never to the caller.
     pub fn refund_job(&mut self, job_id: u64) -> Promise {
-        self.active(job_id);
+        self.holding(job_id);
         self.call_job(job_id, "refund", vec![], GAS_JOB_REFUND)
     }
 
@@ -469,11 +470,12 @@ impl Hub {
     // -------------------------------------------------------------- from job accounts
 
     /// A job account returning its escrow. Fails, and so bounces the money back to the job,
-    /// unless it's this hub's own job, still open, returning exactly its amount.
+    /// unless it's this hub's own job, still open, returning exactly its amount. `Creating`
+    /// counts as open: if the report after creation was ever lost, the money still comes home.
     #[payable]
     pub fn job_refunded(&mut self, job_id: u64) {
         require!(env::predecessor_account_id() == self.job_account(job_id), "only the job's own account");
-        let job = self.active(job_id);
+        let job = self.holding(job_id);
         require!(env::attached_deposit().as_yoctonear() == job.amount.0, "refund must equal the escrow");
         self.set_phase(job_id, Phase::Refunded);
         let b = self.budget_mut(&job.owner_id, &job.agent_id);
@@ -512,7 +514,7 @@ impl Hub {
         b.balance = add(b.balance, returned);
         b.open_jobs -= 1;
         if b.spend_day == day {
-            b.spent_today = sub(b.spent_today, job.amount.0);
+            b.spent_today = sub(b.spent_today, returned);
         }
         self.totals.escrow = sub(self.totals.escrow, job.amount.0);
         self.totals.storage = sub(self.totals.storage, reserve.0);
@@ -644,6 +646,13 @@ impl Hub {
     fn active(&self, job_id: u64) -> JobRef {
         let job = self.job(job_id);
         require!(job.phase == Phase::Active, "job not active");
+        job
+    }
+
+    /// The job account may hold this job's escrow.
+    fn holding(&self, job_id: u64) -> JobRef {
+        let job = self.job(job_id);
+        require!(matches!(job.phase, Phase::Active | Phase::Creating), "job not active");
         job
     }
 

@@ -150,6 +150,19 @@ class NearChain:
         """The hub's index entry: account, parties, amount and phase."""
         return self.view("get_job_ref", {"job_id": job_id})
 
+    def evaluator_fees_left(self) -> Optional[int]:
+        """yoctoNEAR the evaluator can still spend on fees: the smaller of its key's allowance and its
+        account's balance. None if it can't be read. When this runs out, verdicts stop."""
+        import base58
+        pub = "ed25519:" + base58.b58encode(base58.b58decode(self.evaluator_key.split(":", 1)[1])[32:]).decode()
+        perm = self.get_access_key_permission(self.evaluator_id, pub)
+        if perm is None:
+            return None
+        acct = self._query({"request_type": "view_account", "finality": self.finality, "account_id": self.evaluator_id})
+        free = max(0, int(acct["amount"]) - int(acct["storage_usage"]) * 10**19)
+        allowance = perm.get("FunctionCall", {}).get("allowance") if isinstance(perm, dict) else None
+        return free if allowance is None else min(free, int(allowance))
+
     def get_access_key_permission(self, account_id: str, public_key: str) -> Optional[object]:
         try:
             res = self._query({"request_type": "view_access_key", "finality": self.finality,

@@ -497,18 +497,18 @@ def write_report(path: Path, g: Gallery, run_at: str, contract_id: str, gas: dic
 
 # ---------------------------------------------------------------- live entry point
 def main() -> None:
-    from kavren_agents.common import AgentChain, ApiClient, StrangerChain, load_env_file
+    from kavren_agents.common import KEY_DIR, AgentChain, ApiClient, StrangerChain, load_env_file
     from kavren_api.chain import NearChain, quiet_rpc_race_noise
     import logging
 
     logging.basicConfig(level=logging.WARNING)
     quiet_rpc_race_noise()
-    buyer = load_env_file(os.environ.get("BUYER_KEY_FILE", "~/.kavren/v1/buyer-agent.env"))
-    prov = load_env_file(os.environ.get("PROVIDER_KEY_FILE", "~/.kavren/v1/provider-agent.env"))
-    ev = load_env_file(os.environ.get("EVALUATOR_KEY_FILE", "~/.kavren/v1/evaluator.env"))
+    buyer = load_env_file(os.environ.get("BUYER_KEY_FILE", f"{KEY_DIR}/buyer-agent.env"))
+    prov = load_env_file(os.environ.get("PROVIDER_KEY_FILE", f"{KEY_DIR}/provider-agent.env"))
+    ev = load_env_file(os.environ.get("EVALUATOR_KEY_FILE", f"{KEY_DIR}/evaluator.env"))
     rpc = os.environ.get("NEAR_RPC_URL", "")
     contract = buyer["KAVREN_CONTRACT_ID"]
-    st = load_env_file(os.environ.get("STRANGER_KEY_FILE", "~/.kavren/v1/stranger.env"))
+    st = load_env_file(os.environ.get("STRANGER_KEY_FILE", f"{KEY_DIR}/stranger.env"))
     api_url = os.environ.get("KAVREN_API_URL", "http://127.0.0.1:8000")
     owner = os.environ.get("BUYER_OWNER_ACCOUNT_ID") or buyer.get("BUYER_OWNER_ACCOUNT_ID", "")
     if not owner:

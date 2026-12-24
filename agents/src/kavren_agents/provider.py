@@ -12,7 +12,7 @@ Loop:
      re-plan and resubmit while attempts and time remain;
   6. on PASS, collect its pay from that job's account (one claim per job).
 
-Run: kavren-provider  (reads ~/.kavren/v1/provider-agent.env and ~/.kavren/near-ai.env)
+Run: kavren-provider  (reads ~/.kavren/v2/provider-agent.env and ~/.kavren/near-ai.env)
 """
 from __future__ import annotations
 

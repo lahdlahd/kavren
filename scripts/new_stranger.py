@@ -4,7 +4,7 @@
 
 The stranger is an implicit NEAR account: its name is its public key, and it exists as soon as
 someone sends it NEAR. It holds a full-access key to ITSELF only, so it can attack every contract
-the way any outsider could. The key goes to ~/.kavren/v1/stranger.env (mode 0600) and is never
+the way any outsider could. The key goes to ~/.kavren/v2/stranger.env (mode 0600) and is never
 printed. Never send it anything but a little testnet NEAR.
 """
 from __future__ import annotations
@@ -18,7 +18,7 @@ from nacl.signing import SigningKey
 
 
 def main() -> None:
-    d = Path.home() / ".kavren" / "v1"
+    d = Path(os.environ.get("KAVREN_KEY_DIR", "~/.kavren/v2")).expanduser()
     d.mkdir(mode=0o700, parents=True, exist_ok=True)
     out = d / "stranger.env"
     if out.exists():

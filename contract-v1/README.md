@@ -1,6 +1,6 @@
 # KAVREN v1 contracts (mainnet release 1)
 
-**Status: stage 2. The API, agents and site in this branch use these contracts. Not deployed anywhere, not audited.** The live testnet contract is still `../contract`, unchanged.
+**Status: tested on NEAR testnet, reviewed internally ([review](../docs/V1_SECURITY_REVIEW.md)), not audited, not on mainnet.** The API, agents and site in this branch use these contracts. The live testnet contract is still `../contract`, unchanged.
 
 | Contract | Account | Holds |
 |---|---|---|
@@ -16,7 +16,7 @@ A job account has no access keys, and its code is fixed by hash. The escrow has 
 | Escrow | One shared account | One account per job |
 | Admin | Can choose the evaluator for all new jobs | **None.** The owner's policy names the evaluator |
 | Limits | Admin can change them | Constants: 5 NEAR per job, 100 NEAR held in total |
-| Spending rules | Per job, open jobs | Also a cap per UTC day (`max_per_day`) |
+| Spending rules | Per job, open jobs | Also a cap per UTC day (`max_per_day`), counting payments and job fees |
 | Emergency | None | A guardian can stop new jobs and deposits, once and for good. Nothing else |
 | Payment | `withdraw()` pays everything owed | `claim(job_id)` pays one job |
 | Policy updates | Could use storage nobody had paid for | Largest size paid for up front |

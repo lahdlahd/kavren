@@ -12,7 +12,7 @@ Loop (no human per job):
      deliverable AND re-run the evaluation itself (kavren_core) against the
      on-chain hashes before accepting it; write a receipt to OUTBOX_DIR.
 
-Run: kavren-buyer  (reads ~/.kavren/v1/buyer-agent.env plus the environment)
+Run: kavren-buyer  (reads ~/.kavren/v2/buyer-agent.env plus the environment)
 """
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ import time
 from pathlib import Path
 from typing import Callable, Optional
 
-from kavren_api.chain import is_passed
+from kavren_api.chain import is_passed, job_fee
 from kavren_core.canaries import InputError, read_input
 from kavren_core.canonical import load_canonical, sha256_hex
 from kavren_core.evaluator import evaluate
@@ -238,7 +238,12 @@ class BuyerAgent:
         if price > int(p["max_per_job"]):
             return {"file": name, "action": "skip", "reason": "price exceeds the owner's max_per_job"}
         spent = int(budget["spent_today"]) if budget["spend_day"] == now // 86400 else 0
-        if spent + price > int(p["max_per_day"]):
+        max_attempts = min(DEFAULT_ATTEMPTS, p["max_attempts"])
+        fee = job_fee(self.owner_id, self.account_id, (p["allowed_providers"] or [""])[0], p["evaluator_id"], template_id,
+                      get_template(template_id).build_spec().canonical().decode(), max_attempts)
+        if price + fee > int(p["max_per_day"]):
+            return {"file": name, "action": "skip", "reason": "the price and the job's storage fee are over the owner's daily cap"}
+        if spent + price + fee > int(p["max_per_day"]):  # the contract counts the job's storage fee too
             return {"file": name, "action": "wait", "reason": "the owner's daily spending cap is reached; it resets at midnight UTC"}
         # leave a margin for the job's storage cost, which the contract also charges
         if price + 10**23 > int(budget["balance"]):
@@ -247,7 +252,7 @@ class BuyerAgent:
             return {"file": name, "action": "skip", "reason": "no provider allowed"}
         return {"file": name, "action": "hire", "template_id": template_id, "price_yocto": price,
                 "provider_id": p["allowed_providers"][0], "evaluator_id": p["evaluator_id"],
-                "max_attempts": min(DEFAULT_ATTEMPTS, p["max_attempts"])}
+                "max_attempts": max_attempts, "fee_yocto": fee}
 
     # ------------------------------------------------------------------ monitoring
     def monitor(self, job_id: int) -> Optional[dict]:

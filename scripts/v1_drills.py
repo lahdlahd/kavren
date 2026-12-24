@@ -131,7 +131,7 @@ def main() -> None:
     if input("Type 'go' to start: ").strip() != "go":
         sys.exit("cancelled")
     if which == "deletion":
-        data = Path(os.environ.get("KAVREN_DATA_DIR", "~/.kavren-v1-testnet")).expanduser()
+        data = Path(os.environ.get("KAVREN_DATA_DIR", "~/.kavren-v2-testnet")).expanduser()
         archive = make_backup(data, contract)  # so that the test covers backups too
         had = private_files(data)
         print(f"{len(had['files'])} private files on disk; the backup {archive.name} holds {had['backups'][archive.name]}")

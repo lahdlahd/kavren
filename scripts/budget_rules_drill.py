@@ -7,8 +7,9 @@ owner's policy for buyer-agent.lahd-kavren.testnet (not the MCP agent's budget):
   3. a job type not on the allowlist -> "template not allowed by policy"
   4. more than the daily cap         -> "max_per_day reached"
   5. after the budget has expired    -> "budget expired"
-Every call carries deliberately malformed hashes, so even if a rule check were missing the contract would
-still refuse the call (with a DIFFERENT message, which this script reports as a problem). No escrow moves.
+All but the fourth carry deliberately malformed hashes, so even if a rule check were missing the contract would
+still refuse the call (with a DIFFERENT message, which this script reports as a problem). If the fourth were
+not refused, one 0.24 NEAR job would open and return after its deadline.
 
 Steps 4 and 5 need the owner to lower the daily cap and shorten the expiry for about 3 minutes, and then
 restore the original policy (the agent must already have spent something today, UTC); the script prints both NEAR CLI commands (run them in Windows PowerShell) and checks the result.
@@ -29,11 +30,11 @@ BAD = "not-a-hash"  # fails the contract's hash check, which runs only AFTER eve
 
 
 def main() -> None:
-    from kavren_agents.common import AgentChain, ChainCallError, load_env_file
+    from kavren_agents.common import KEY_DIR, AgentChain, ChainCallError, load_env_file
     from kavren_api.chain import quiet_rpc_race_noise
 
     quiet_rpc_race_noise()
-    buyer = load_env_file("~/.kavren/v1/buyer-agent.env")
+    buyer = load_env_file(f"{KEY_DIR}/buyer-agent.env")
     contract = buyer["KAVREN_CONTRACT_ID"]
     owner = os.environ.get("BUYER_OWNER_ACCOUNT_ID") or sys.exit("set BUYER_OWNER_ACCOUNT_ID")
     agent = buyer["BUYER_AGENT_ACCOUNT_ID"]
@@ -93,7 +94,10 @@ def main() -> None:
     p = bc.view("get_budget", {"owner_id": owner, "agent_id": agent})["policy"]
     if p["expires_at"] != expiry:
         sys.exit("the temporary rules are not on-chain yet; nothing else was changed")
-    attempt("4. over the daily cap", args(), "max_per_day reached")
+    # the cap covers the job's storage fee, so the contract works it out after checking the hashes: these are well-formed
+    ok_hash = "0" * 64
+    spec = json.dumps({"evaluator_version": "0.1.0", "template_id": policy["allowed_templates"][0]})
+    attempt("4. over the daily cap", args(input_hash=ok_hash, work_hash=ok_hash, canary_commitment=ok_hash, spec_json=spec), "max_per_day reached")
     while time.time() < expiry + 20:
         left = int(expiry + 20 - time.time())
         print(f"\r  waiting for the budget to expire: {left // 60:02d}:{left % 60:02d} ", end="", flush=True)

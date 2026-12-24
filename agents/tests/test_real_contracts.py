@@ -191,13 +191,16 @@ def test_the_provider_refuses_an_evaluator_it_does_not_know(w):
 
 def test_daily_cap_and_the_stop_switch_reach_the_agent(w):
     c = w["contract"]
-    c.send(OWNER, "update_policy", {"agent_id": BUYER, "policy": policy(max_per_job=str(PRICE), max_per_day=str(PRICE))}, deposit=1)
+    c.send(OWNER, "update_policy", {"agent_id": BUYER, "policy": policy(max_per_job=str(PRICE), max_per_day=str(PRICE + 25 * 10**21))}, deposit=1)
     assert drop(w)[0]["action"] == "hired"
     t = BuyerTools(w["agent"], "https://x")
-    assert t.budget()["spent_today_near"] == "0.24"
+    assert t.budget()["spent_today_near"].startswith("0.264")  # the payment and the job's storage
     assert "daily spending cap" in t.quote(csv_text=INPUT.decode())["reason"]
     w["clock"].t += 86400
     assert t.quote(csv_text=INPUT.decode())["can_hire_now"] is True
+    c.send(OWNER, "update_policy", {"agent_id": BUYER, "policy": policy(max_per_job=str(PRICE), max_per_day=str(PRICE))}, deposit=1)
+    assert "storage fee are over" in t.quote(csv_text=INPUT.decode())["reason"]  # never fits: say so instead of waiting for ever
+    c.send(OWNER, "update_policy", {"agent_id": BUYER, "policy": policy()}, deposit=1)
     c.send(GUARDIAN, "stop_new_jobs", {}, deposit=1)
     assert "stopped taking new jobs" in t.quote(csv_text=INPUT.decode())["reason"]
 

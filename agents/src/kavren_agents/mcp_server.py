@@ -13,7 +13,7 @@ key file. The key never leaves the machine.
     kavren-mcp        (stdio; configure it in Claude Desktop, Claude Code or any MCP client)
 
 Settings (environment):
-    KAVREN_AGENT_KEY_FILE  key file, default ~/.kavren/v1/claude-buyer.env, containing
+    KAVREN_AGENT_KEY_FILE  key file, default ~/.kavren/v2/claude-buyer.env, containing
                            BUYER_AGENT_ACCOUNT_ID, BUYER_AGENT_FC_PRIVATE_KEY,
                            KAVREN_CONTRACT_ID, BUYER_OWNER_ACCOUNT_ID
     KAVREN_API_URL         default https://kavren.onrender.com
@@ -32,8 +32,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from kavren_api.chain import is_passed, job_fee
-from kavren_core.templates import get_template
+from kavren_api.chain import is_passed
 
 from .buyer import BuyerAgent, _out
 from .common import KEY_DIR
@@ -110,8 +109,7 @@ class BuyerTools:
         d = self.a.decide(name, data)
         out = {"can_hire_now": d["action"] == "hire"}
         if d["action"] == "hire":
-            fee = job_fee(self.a.owner_id, self.a.account_id, d["provider_id"], d["evaluator_id"], d["template_id"],
-                          get_template(d["template_id"]).build_spec().canonical().decode(), d["max_attempts"])
+            fee = d["fee_yocto"]
             out.update(job_type=d["template_id"], price_near=_near(d["price_yocto"]), job_fee_near=_about(fee),
                        total_from_budget_near=_about(int(d["price_yocto"]) + fee),
                        job_fee_note="Pays for the job's on-chain storage. It is not refunded, even if the job is.",

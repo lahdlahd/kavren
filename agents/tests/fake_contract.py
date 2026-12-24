@@ -64,7 +64,7 @@ class FakeContract:
         if self.stopped:
             raise Reject("new jobs are stopped")
         today = self.now() // 86400
-        spent = (int(b["spent_today"]) if b["spend_day"] == today else 0) + amt
+        spent = (int(b["spent_today"]) if b["spend_day"] == today else 0) + amt + 10**22  # the job's storage counts too
         if spent > int(p["max_per_day"]):
             raise Reject("max_per_day reached")
         if amt > int(p["max_per_job"]) or amt + 10**22 > int(b["balance"]):

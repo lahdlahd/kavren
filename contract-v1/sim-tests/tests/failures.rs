@@ -31,7 +31,8 @@ fn if_the_job_account_cannot_be_created_everything_returns() {
         let after = budget(&mut w);
         let lost = num(&before["balance"]) - num(&after["balance"]);
         assert!(lost < NEAR / 100, "only the hub's index entry is spent, got {lost}");
-        assert_eq!((&after["open_jobs"], &after["spent_today"]), (&json!(0), &json!("0")));
+        assert_eq!(after["open_jobs"], json!(0));
+        assert_eq!(num(&after["spent_today"]), lost, "the day's spending keeps only what really left the budget");
         check(&mut w, ONE);
         for m in ["refund_job", "sync_job"] {
             assert!(w.call("evil.near", HUB, m, json!({ "job_id": id }), 0).err().contains("job not active"));

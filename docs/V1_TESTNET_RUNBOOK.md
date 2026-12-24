@@ -1,5 +1,7 @@
 # v1 on testnet: runbook
 
+> History: this is the first hub, now locked. The scripts now default to its successor: see [V2_TESTNET_RUNBOOK.md](V2_TESTNET_RUNBOOK.md). To use them on this hub, set `KAVREN_CONTRACT_ID=v1.lahd-kavren.testnet`, `KAVREN_KEY_DIR=~/.kavren/v1` and `KAVREN_DATA_DIR=~/.kavren-v1-testnet`.
+
 **Run on 23–24 December 2026, except steps 24 and 25** (the emergency stop, which would end this hub as a demo). Results: [V1_LIVE_RUNS.md](V1_LIVE_RUNS.md).
 
 Everything here uses test tokens. The live site, `main` and the earlier contract are not touched: v1 runs from its own folder (`~/kavren-next`), with its own keys (`~/.kavren/v1`) and data (`~/.kavren-v1-testnet`).

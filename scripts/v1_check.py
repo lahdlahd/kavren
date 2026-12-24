@@ -65,7 +65,7 @@ def run(c: NearChain, hub_wasm: str, job_wasm: str, locked: bool, say=print, key
 
 
 def local_keys() -> dict:
-    """Public halves of the keys in ~/.kavren/v1 (the private halves never leave this function)."""
+    """Public halves of the keys in ~/.kavren/v2 (the private halves never leave this function)."""
     from kavren_agents.common import KEY_DIR, load_env_file
     out = {}
     for role, (_, key_var, _) in ROLES.items():

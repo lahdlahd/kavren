@@ -68,14 +68,19 @@ def create_app(service: Optional[Service] = None) -> FastAPI:
         """Liveness of the API and of the evaluator worker (its heartbeat file)."""
         import time as _t
 
-        from .worker import heartbeat_path
+        from .worker import FEES_LOW, fees_path, heartbeat_path
         try:
             age = int(_t.time()) - int(heartbeat_path(service.settings).read_text())
         except (OSError, ValueError):
             age = None
+        try:  # a warning only: a restart wouldn't fix it, so it doesn't change the status code
+            fees = int(fees_path(service.settings).read_text())
+        except (OSError, ValueError):
+            fees = None
         worker_ok = age is not None and age <= WORKER_STALE_SECS
         body = {"ok": worker_ok, "api": True, "worker_ok": worker_ok, "worker_heartbeat_age_secs": age,
-                "contract_id": service.settings.contract_id, "evaluator_id": service.settings.evaluator_account_id}
+                "contract_id": service.settings.contract_id, "evaluator_id": service.settings.evaluator_account_id,
+                "evaluator_fees_left_near": None if fees is None else round(fees / 1e24, 4), "evaluator_fees_low": fees is not None and fees < FEES_LOW}
         return JSONResponse(body, status_code=200 if worker_ok else 503)
 
     @app.post("/auth/challenge")

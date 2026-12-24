@@ -26,13 +26,13 @@ from reference_cleaner import clean  # noqa: E402
 
 
 def main() -> None:
-    from kavren_agents.common import AgentChain, ApiClient, load_env_file
+    from kavren_agents.common import KEY_DIR, AgentChain, ApiClient, load_env_file
     from kavren_api.chain import quiet_rpc_race_noise
 
     quiet_rpc_race_noise()
     delay = float(sys.argv[1]) if len(sys.argv) > 1 else 20.0
-    buyer = load_env_file("~/.kavren/v1/buyer-agent.env")
-    prov = load_env_file("~/.kavren/v1/provider-agent.env")
+    buyer = load_env_file(f"{KEY_DIR}/buyer-agent.env")
+    prov = load_env_file(f"{KEY_DIR}/provider-agent.env")
     rpc, contract = os.environ.get("NEAR_RPC_URL", ""), buyer["KAVREN_CONTRACT_ID"]
     api = os.environ.get("KAVREN_API_URL", "http://127.0.0.1:8000")
     owner = os.environ.get("BUYER_OWNER_ACCOUNT_ID") or sys.exit("set BUYER_OWNER_ACCOUNT_ID")

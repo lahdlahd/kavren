@@ -47,6 +47,29 @@ def beat(path: Path, now: float | None = None) -> None:
     tmp.replace(path)
 
 
+FEES_EVERY_SECS = 600
+FEES_LOW = 5 * 10**22  # 0.05 NEAR: about 80 more verdicts or reveals
+
+
+def fees_path(settings: Settings) -> Path:
+    return heartbeat_path(settings).with_name("evaluator-fees-left")
+
+
+def record_fees(svc: Service, path: Path) -> int | None:
+    """Write down what the evaluator can still spend on fees, for /health, and warn while there's time."""
+    try:
+        left = svc.chain.evaluator_fees_left()
+    except Exception as e:  # never let a check stop the evaluator
+        log.warning("couldn't read the evaluator's remaining fees: %s", str(e)[:200])
+        return None
+    if left is None:
+        return None
+    path.write_text(str(left))
+    if left < FEES_LOW:
+        log.warning("the evaluator has only %.3f NEAR left for fees: add a new key or top it up, or verdicts will stop", left / 1e24)
+    return left
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO)
     from .chain import quiet_rpc_race_noise
@@ -56,10 +79,13 @@ def main() -> None:
     bind_contract(engine, s.contract_id)
     svc = Service(s, engine, LocalStorage(s.storage_dir),
                   NearChain(s.rpc_url, s.contract_id, s.evaluator_account_id, s.evaluator_fc_private_key))
-    hb = heartbeat_path(s)
+    hb, fees_at = heartbeat_path(s), 0.0
     while True:
         r = run_once(svc)
         beat(hb)
+        if time.time() >= fees_at:
+            record_fees(svc, fees_path(s))
+            fees_at = time.time() + FEES_EVERY_SECS
         if any(r.values()):
             log.info("%s", r)
         time.sleep(15)

@@ -74,6 +74,49 @@ def test_health_reflects_the_worker_heartbeat(env):
     assert c.get("/health").status_code == 503
 
 
+def test_health_warns_before_the_evaluator_runs_out_of_fees(env, caplog):
+    """Security review, finding 4: the key's allowance ran down silently, and then verdicts would just stop."""
+    from kavren_api.worker import fees_path, record_fees
+    svc, chain, _, c = env
+    beat(heartbeat_path(svc.settings))
+    assert c.get("/health").json()["evaluator_fees_left_near"] is None  # not read yet
+    for left, low in ((25 * 10**22, False), (49 * 10**21, True)):
+        chain.evaluator_fees_left = lambda left=left: left
+        caplog.clear()
+        assert record_fees(svc, fees_path(svc.settings)) == left
+        r = c.get("/health")
+        assert r.status_code == 200 and r.json()["evaluator_fees_low"] is low and ("verdicts will stop" in caplog.text) is low
+    assert c.get("/health").json()["evaluator_fees_left_near"] == 0.049
+
+    def boom():
+        raise RuntimeError("rpc down")
+    chain.evaluator_fees_left = boom
+    assert record_fees(svc, fees_path(svc.settings)) is None  # and the worker carries on
+
+
+def test_fees_left_is_the_smaller_of_allowance_and_balance():
+    import base58
+    from nacl.signing import SigningKey
+
+    from kavren_api.chain import NearChain
+    sk = SigningKey.generate()
+    pub = "ed25519:" + base58.b58encode(bytes(sk.verify_key)).decode()
+    n = NearChain("http://unused", "hub.testnet", "ev.testnet", "ed25519:" + base58.b58encode(bytes(sk) + bytes(sk.verify_key)).decode())
+    state = {}
+
+    def query(p):
+        if p["request_type"] == "view_access_key":
+            assert (p["account_id"], p["public_key"]) == ("ev.testnet", pub)
+            return {"permission": state["perm"]}
+        return {"amount": str(state["amount"]), "storage_usage": 500}
+    n._query = query
+    fc = lambda a: {"FunctionCall": {"allowance": a, "receiver_id": "hub.testnet", "method_names": []}}  # noqa: E731
+    for perm, amount, want in ((fc(str(10**23)), 10**24, 10**23), (fc(str(10**24)), 10**23, 10**23 - 5 * 10**21),
+                               (fc(None), 10**24, 10**24 - 5 * 10**21), (fc(str(10**24)), 10**21, 0)):
+        state.update(perm=perm, amount=amount)
+        assert n.evaluator_fees_left() == want
+
+
 def test_every_route_is_classified(env):
     assert routes(env[3]) == PUBLIC | AUTHED, "new or removed route: classify it in PUBLIC or AUTHED"
 

@@ -176,7 +176,7 @@ export function OwnerConsole() {
         <p className="muted small" style={{ marginTop: "0.5rem" }}>The contract enforces these on every job the agent creates.</p>
         <div className="row2">
           {f("maxPerJob", "Most it may pay per job (NEAR)", limits ? `At most ${yoctoToNear(limits.max_job_amount)}. Each job also costs about 0.024 NEAR for on-chain storage` : undefined)}
-          {f("maxPerDay", "Most it may spend per day (NEAR)", "Refunds don't give it back until the next day")}
+          {f("maxPerDay", "Most it may spend per day (NEAR)", "Payments and job fees. Refunds don't give it back until the next day")}
         </div>
         {f("maxOpenJobs", "Jobs running at once")}
         {f("providers", "Providers it may hire", "NEAR accounts, separated by commas")}

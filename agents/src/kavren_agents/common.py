@@ -16,7 +16,8 @@ from kavren_api.chain import NearChain, failure_text
 
 # Keys for the v1 contracts live apart from the earlier testnet contract's keys: a function-call
 # key works on one contract only.
-KEY_DIR = "~/.kavren/v1"
+# one folder per hub: a function-call key works on one contract only
+KEY_DIR = os.environ.get("KAVREN_KEY_DIR", "~/.kavren/v2")
 log = logging.getLogger("kavren.agents")
 
 

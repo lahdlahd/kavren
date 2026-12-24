@@ -223,10 +223,14 @@ fn policy_is_enforced_on_every_job() {
 #[test]
 fn daily_cap_survives_refunds_and_resets_next_day() {
     let mut w = setup();
-    let p = with(policy(), "max_per_day", json!(yocto(2 * NEAR)));
-    w.call("owner.near", HUB, "update_policy", json!({ "agent_id": "agent.near", "policy": p }), 1).json();
     let first = create(&mut w, NEAR);
+    let one = num(&budget(&mut w)["spent_today"]); // the payment and the job's storage
+    assert!(one > NEAR && one < NEAR + NEAR / 20);
+    assert_eq!(one, 10 * NEAR - budget_fee() - num(&budget(&mut w)["balance"]), "the cap counts exactly what left the budget");
     create(&mut w, NEAR);
+    let two = num(&budget(&mut w)["spent_today"]);
+    let p = with(policy(), "max_per_day", json!(yocto(two)));
+    w.call("owner.near", HUB, "update_policy", json!({ "agent_id": "agent.near", "policy": p }), 1).json();
     let a = args(&w, 1);
     refused!(create_with(&mut w, a), "max_per_day reached");
     w.now += 3600;
@@ -235,8 +239,13 @@ fn daily_cap_survives_refunds_and_resets_next_day() {
     refused!(create_with(&mut w, a), "max_per_day reached");
     w.now = (T0 / 86400 + 1) * 86400;
     create(&mut w, NEAR);
-    assert_eq!(num(&budget(&mut w)["spent_today"]), NEAR);
+    let today = num(&budget(&mut w)["spent_today"]);
+    assert!(today > NEAR && today < two);
     check(&mut w, ONE);
+}
+
+fn budget_fee() -> u128 {
+    3_000 * BYTE
 }
 
 #[test]

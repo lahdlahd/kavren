@@ -107,6 +107,46 @@ jobs:
       - name: sandbox tests (real node, real access keys, hub with no keys)
         run: cd contract-v1/sandbox-tests && cargo test --locked -- --test-threads=1 --nocapture
 
+  release-files:
+    # The files to deploy: built in NEAR's official container (pinned by digest in Cargo.toml), twice, from two
+    # different folders. Both builds must be identical. The commit is written into the files, so a rebuild has
+    # to start from the same commit.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: one
+          fetch-depth: 0
+      - uses: actions/checkout@v4
+        with:
+          path: somewhere/else/two
+          fetch-depth: 0
+      - run: npm install --global cargo-near@0.21.1
+      - name: build both contracts twice in the official container
+        run: |
+          set -euo pipefail
+          for dir in one somewhere/else/two; do
+            out="$RUNNER_TEMP/$(basename "$dir")"; mkdir -p "$out"
+            for c in hub job; do
+              (cd "$dir/contract-v1/$c" && cargo-near near build reproducible-wasm --out-dir "$out/$c")
+              cp "$out/$c/kavren_v1_$c.wasm" "$out/$c.wasm"
+            done
+          done
+          mkdir release
+          for c in hub job; do
+            cmp "$RUNNER_TEMP/one/$c.wasm" "$RUNNER_TEMP/two/$c.wasm"
+            cp "$RUNNER_TEMP/one/$c.wasm" "release/kavren-$c-${GITHUB_SHA::7}.wasm"
+          done
+          (cd release && sha256sum *.wasm | tee SHA256SUMS.txt)
+          cat release/SHA256SUMS.txt >> "$GITHUB_STEP_SUMMARY"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: the simulator tests, on exactly these files
+        run: cd one/contract-v1/sim-tests && KAVREN_V1_WASM="$RUNNER_TEMP/one" cargo test --locked --no-fail-fast
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kavren-release-files
+          path: release/
+
   web:
     runs-on: ubuntu-24.04
     steps:

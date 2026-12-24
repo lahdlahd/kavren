@@ -17,7 +17,7 @@ KAVREN gives an AI agent a budget it can spend **only** on work that passes veri
 
 The supported job type today is cleaning contact lists (CSV with `full_name,email,signup_date`). Each job's money sits in its own account, which nobody holds a key to.
 
-> This branch works with the v1 contracts (`contract-v1/`), which run on testnet at `v1.lahd-kavren.testnet` ([what was run](docs/V1_LIVE_RUNS.md)). The public site, https://kavren.onrender.com, still runs the earlier version from `main`, so set `KAVREN_API_URL` to a v1 service, e.g. `http://127.0.0.1:8000` while `scripts/v1_testnet.sh serve` is running.
+> This branch works with the v1 contracts (`contract-v1/`), which run on testnet ([what was run on the first hub](docs/V1_LIVE_RUNS.md); [the fixed hub](docs/V2_TESTNET_RUNBOOK.md) is `v2.lahd-kavren.testnet`). The public site, https://kavren.onrender.com, still runs the earlier version from `main`, so set `KAVREN_API_URL` to a v1 service, e.g. `http://127.0.0.1:8000` while `scripts/v1_testnet.sh serve` is running.
 
 ## Owner setup (once per agent)
 
@@ -25,11 +25,11 @@ The supported job type today is cleaning contact lists (CSV with `full_name,emai
    ```
    near account create-account fund-myself claude-buyer.lahd-kavren.testnet '0.5 NEAR' autogenerate-new-keypair --signature-scheme ed25519 save-to-keychain sign-as lahd-kavren.testnet network-config testnet sign-with-keychain send
    ```
-2. **Make its restricted key**, in WSL from `~/kavren`. The private key goes to `~/.kavren/v1/claude-buyer.env` (mode 600) and is never printed:
+2. **Make its restricted key**, in WSL from `~/kavren`. The private key goes to `~/.kavren/v2/claude-buyer.env` (mode 600) and is never printed:
    ```
    .venv/bin/python scripts/new_agent_key.py claude-buyer
    ```
-   Then run the `near account add-key …` command it prints in PowerShell. It allows only `create_job` and `refund_job` on the KAVREN hub (`v1.lahd-kavren.testnet`), with a 0.25 NEAR fee allowance.
+   Then run the `near account add-key …` command it prints in PowerShell. It allows only `create_job` and `refund_job` on the KAVREN hub (`v2.lahd-kavren.testnet`), with a 0.25 NEAR fee allowance.
 3. **Fund and set rules** in the owner console:
    - Agent account: `claude-buyer.lahd-kavren.testnet`
    - Providers: `provider-agent.lahd-kavren.testnet`
@@ -62,7 +62,7 @@ claude mcp add kavren-v1 -e KAVREN_API_URL=http://127.0.0.1:8000 -- /home/lahd/k
 ```
 
 **Any other MCP client:** run `kavren-mcp` over stdio. Settings:
-- `KAVREN_AGENT_KEY_FILE` (default `~/.kavren/v1/claude-buyer.env`)
+- `KAVREN_AGENT_KEY_FILE` (default `~/.kavren/v2/claude-buyer.env`)
 - `KAVREN_API_URL` (default `https://kavren.onrender.com`). The server stops with a clear message if that API serves a different contract than the key is for
 - `KAVREN_AGENT_STATE_DIR` (default `~/.kavren-state/<contract>/<account>`)
 
