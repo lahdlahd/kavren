@@ -79,9 +79,19 @@ def private_files(data: Path) -> dict:
     return {"files": files, "backups": archives}
 
 
-def deletion(data: Path, api_get, job_ids: list[int], wait, tries: int = 40) -> dict:
-    """Waits until the service has deleted every private file, then checks that it can't serve one."""
-    before = private_files(data)
+def make_backup(data: Path, contract: str) -> Path:
+    """The service's own backup, made by hand: it holds the private files that are on disk now."""
+    from kavren_api import backup
+    from kavren_api.config import Settings
+    s = Settings(database_url=f"sqlite:///{data}/kavren.db", storage_dir=str(data / "files"), contract_id=contract, rpc_url="",
+                 evaluator_account_id="", evaluator_fc_private_key="", auth_recipient="", file_retention_days=7)
+    return backup.create(s, data / "backups")
+
+
+def deletion(data: Path, api_get, job_ids: list[int], wait, tries: int = 40, before: dict | None = None) -> dict:
+    """Waits until the service has deleted every private file, then checks that it can't serve one.
+    `before`: what was there before the service restarted. Counting later can miss files already gone."""
+    before = before or private_files(data)
     now = before
     for _ in range(tries):
         now = private_files(data)
@@ -117,14 +127,18 @@ def main() -> None:
                 provider_api=ApiClient(api_url, p_id, prov["PROVIDER_FC_PRIVATE_KEY"]), wait=lambda: time.sleep(10), verdict_timeout=1500)
     print({"retry": "Needs: API and evaluator RUNNING, provider agent STOPPED (you start it when told).",
            "timeout": "Needs: API RUNNING without the evaluator (`scripts/v1_testnet.sh api-only`), provider agent STOPPED. Takes 31 minutes.",
-           "deletion": "Needs: the service restarted with `scripts/v1_testnet.sh serve-delete-now`, all jobs finished."}[which])
+           "deletion": "Needs: `scripts/v1_testnet.sh serve` STOPPED (Ctrl+C in its tab), all jobs finished, and at least one job less than 7 days old."}[which])
     if input("Type 'go' to start: ").strip() != "go":
         sys.exit("cancelled")
     if which == "deletion":
         data = Path(os.environ.get("KAVREN_DATA_DIR", "~/.kavren-v1-testnet")).expanduser()
+        archive = make_backup(data, contract)  # so that the test covers backups too
+        had = private_files(data)
+        print(f"{len(had['files'])} private files on disk; the backup {archive.name} holds {had['backups'][archive.name]}")
+        print(">>> NOW RUN `scripts/v1_testnet.sh serve-delete-now` in the other tab. Waiting for the files to go...")
         n = g.bc.view("get_job_count", {})
         mine = [i for i in range(n) if (j := g._job(i)) and j["buyer_agent"] == b_id and (is_passed(j["status"]) or j["status"] == "Refunded")]
-        out = deletion(data, lambda u: bapi.request("GET", u).status_code, mine, lambda: time.sleep(10))
+        out = deletion(data, lambda u: bapi.request("GET", u).status_code, mine, lambda: time.sleep(10), before=had)
     else:
         out = {"retry": retry, "timeout": timeout}[which](g)
     print(json.dumps(out, indent=2))

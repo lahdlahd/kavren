@@ -1,6 +1,6 @@
 # KAVREN
 
-> **You're on the `next` branch.** It moves KAVREN to the v1 contracts, where each job's money sits in its own keyless account and there is no admin: see [`contract-v1/`](contract-v1/README.md). v1 isn't deployed or audited yet. The rest of this page, the live site and the recorded runs describe the current testnet version on `main`.
+> **You're on the `next` branch.** It moves KAVREN to the v1 contracts, where each job's money sits in its own keyless account and there is no admin: see [`contract-v1/`](contract-v1/README.md). v1 runs on testnet ([what was run](docs/V1_LIVE_RUNS.md)); it isn't on mainnet and hasn't been audited. The rest of this page, the live site and the recorded runs describe the current testnet version on `main`.
 
 Acceptance and payment assurance for AI agents hiring AI agents, on NEAR. Built for NEAR HACKATHON 2026 (tracks: Agent Economy, AI Security & Defense).
 

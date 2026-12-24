@@ -31,6 +31,20 @@ def job_account(job_id: int, hub: str) -> str:
     return f"j{int(job_id)}.{hub}"
 
 
+def job_fee(owner: str, agent: str, provider: str, evaluator: str, template_id: str, spec_json: str, max_attempts: int) -> int:
+    """What creating a job costs the budget on top of its price, in yoctoNEAR: on-chain storage for the
+    job's own account and for the hub's index entry. It isn't refunded. Mirrors job_storage_bytes and
+    index_job in contract-v1/hub; a test compares it with what the compiled contract really charges.
+    A provider's very first job costs about 0.0008 NEAR more (its counter is created)."""
+    s = lambda x: 4 + len(x.encode())  # noqa: E731 - a borsh string
+    terms = 8 + s(owner) + s(agent) + s(provider) + s(evaluator) + 16 + s(template_id) + s(spec_json) \
+        + (4 + 25) + 3 * (4 + 64) + 8 + 8 + 1 + 8  # 25 = the length of a KAVREN draft id
+    account = 400 + terms + 80 + 150 * max_attempts
+    index = 119 + s(owner) + s(agent) + 2 * s(provider)
+    return (account + index) * 10**19
+
+
+
 class Chain(Protocol):
     def get_job(self, job_id: int) -> Optional[dict]: ...
     def get_job_ref(self, job_id: int) -> Optional[dict]: ...

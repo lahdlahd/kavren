@@ -32,7 +32,7 @@ Start command: `python -m kavren_api.supervise`
   - a manifest with a SHA-256 for each member and table row counts.
 - **verify** checks every hash and runs SQLite's `integrity_check`.
 - **restore** verifies first and refuses to overwrite a non-empty target unless given `--force`, which you only use after stopping the service. It also rejects unsafe paths in the archive.
-- **Schedule:** the supervisor runs `create` once a day, into `BACKUP_DIR` (default `<disk>/backups`).
+- **Schedule:** the supervisor runs `create` once a day (a minute after start-up if the newest archive is a day old or missing), into `BACKUP_DIR` (default `<disk>/backups`).
 - **Retention:** backups contain private files, so archives older than `FILE_RETENTION_DAYS` are deleted. A backup never keeps a file longer than the published policy.
 - **Export:** copy an archive to the owner's own machine over Render's SSH access for paid services. Run `verify` there before relying on it. Exported copies fall under the same 7-day rule; delete them after that.
 - Tests (`api/tests/test_backup.py`):

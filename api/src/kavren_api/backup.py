@@ -84,7 +84,7 @@ def create(settings: Settings, out_dir: Path, now: float | None = None) -> Path:
             tar.addfile(info, io.BytesIO(m))
         partial.replace(target)  # only complete archives ever carry the final name
     os.chmod(target, 0o600)
-    prune(out_dir, settings.file_retention_days, now)
+    prune(out_dir, settings.file_retention_days, now, keep=target)
     drop_deleted(settings, out_dir)  # a file may have been deleted while this archive was being written
     return target if target.exists() else max(out_dir.glob(f"{PREFIX}*.tar.gz"))
 
@@ -109,10 +109,24 @@ def drop_deleted(settings: Settings, out_dir: Path | None = None) -> list[Path]:
     return gone
 
 
-def prune(out_dir: Path, retention_days: int, now: float | None = None) -> list[Path]:
+def newest_age(out_dir: Path, now: float | None = None) -> float | None:
+    """Seconds since the newest archive was made, or None if there isn't one."""
+    now = time.time() if now is None else now
+    ages = []
+    for f in out_dir.glob(f"{PREFIX}*.tar.gz"):
+        try:
+            ages.append(now - calendar.timegm(time.strptime(f.name[len(PREFIX):-len(".tar.gz")], "%Y%m%dT%H%M%SZ")))
+        except ValueError:
+            continue
+    return min(ages) if ages else None
+
+
+def prune(out_dir: Path, retention_days: int, now: float | None = None, keep: Path | None = None) -> list[Path]:
     now = time.time() if now is None else now
     gone = []
     for f in out_dir.glob(f"{PREFIX}*.tar.gz"):
+        if f == keep:
+            continue
         try:
             t = calendar.timegm(time.strptime(f.name[len(PREFIX):-len(".tar.gz")], "%Y%m%dT%H%M%SZ"))
         except ValueError:

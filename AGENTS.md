@@ -9,7 +9,7 @@ KAVREN gives an AI agent a budget it can spend **only** on work that passes veri
 | Tool | What it does | Spends? |
 |---|---|---|
 | `kavren_budget` | Balance, jobs running, the owner's rules | no |
-| `kavren_quote` | Checks a CSV against the rules; returns job type and price | no |
+| `kavren_quote` | Checks a CSV against the rules; returns job type, price and the job's storage fee | no |
 | `kavren_hire` | Locks the price in escrow and hires the allowed provider; returns the job number and proof page. Retrying with the same input never hires twice. | yes (`create_job`) |
 | `kavren_job_status` | Status and verdicts from the chain, and what to do next | no |
 | `kavren_accept` | For a passed job: re-runs the evaluation itself, then saves the cleaned file | no |
@@ -17,13 +17,13 @@ KAVREN gives an AI agent a budget it can spend **only** on work that passes veri
 
 The supported job type today is cleaning contact lists (CSV with `full_name,email,signup_date`). Each job's money sits in its own account, which nobody holds a key to.
 
-> This branch works with the v1 contracts (`contract-v1/`), which aren't deployed yet. The live testnet service still runs from `main`.
+> This branch works with the v1 contracts (`contract-v1/`), which run on testnet at `v1.lahd-kavren.testnet` ([what was run](docs/V1_LIVE_RUNS.md)). The public site, https://kavren.onrender.com, still runs the earlier version from `main`, so set `KAVREN_API_URL` to a v1 service, e.g. `http://127.0.0.1:8000` while `scripts/v1_testnet.sh serve` is running.
 
 ## Owner setup (once per agent)
 
 1. **Create the agent's account** in Windows PowerShell, using the NEAR CLI. The 0.5 NEAR pays the agent's own transaction fees (each call reserves about 0.1 NEAR of gas up front, so 0.1 NEAR is not enough):
    ```
-   near account create-account fund-myself claude-buyer.lahd-kavren.testnet '0.5 NEAR' autogenerate-new-keypair save-to-keychain sign-as lahd-kavren.testnet network-config testnet sign-with-keychain send
+   near account create-account fund-myself claude-buyer.lahd-kavren.testnet '0.5 NEAR' autogenerate-new-keypair --signature-scheme ed25519 save-to-keychain sign-as lahd-kavren.testnet network-config testnet sign-with-keychain send
    ```
 2. **Make its restricted key**, in WSL from `~/kavren`. The private key goes to `~/.kavren/v1/claude-buyer.env` (mode 600) and is never printed:
    ```
@@ -44,13 +44,13 @@ Install once after pulling (adds the MCP SDK):
 .venv/bin/pip install -e agents
 ```
 
-**Claude Desktop (Windows).** Add this to `%APPDATA%\Claude\claude_desktop_config.json`, then restart Claude Desktop:
+**Claude Desktop (Windows).** Quit Claude Desktop from the system tray, open its config file (Settings → Local MCP servers → Edit config), add the `kavren-v1` part inside `mcpServers`, save, and open it again. Keep everything else that is in the file:
 ```json
 {
   "mcpServers": {
-    "kavren": {
+    "kavren-v1": {
       "command": "wsl.exe",
-      "args": ["-e", "/home/lahd/kavren/.venv/bin/kavren-mcp"]
+      "args": ["-e", "env", "HOME=/home/lahd", "KAVREN_API_URL=http://127.0.0.1:8000", "/home/lahd/kavren-next/.venv/bin/kavren-mcp"]
     }
   }
 }
@@ -58,7 +58,7 @@ Install once after pulling (adds the MCP SDK):
 
 **Claude Code (in WSL):**
 ```
-claude mcp add kavren -- /home/lahd/kavren/.venv/bin/kavren-mcp
+claude mcp add kavren-v1 -e KAVREN_API_URL=http://127.0.0.1:8000 -- /home/lahd/kavren-next/.venv/bin/kavren-mcp
 ```
 
 **Any other MCP client:** run `kavren-mcp` over stdio. Settings:

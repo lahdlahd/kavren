@@ -80,6 +80,7 @@ export function OwnerConsole() {
       const value = (out?.status as { SuccessValue?: string } | undefined)?.SuccessValue;
       if (value && atob(value) === "false") throw new Error("the transfer bounced, and the money is back in the budget");
       setNotice({ tone: "pass", text: `${label}: done.`, tx: out?.transaction?.hash });
+      setFund(""); setWithdraw(""); // so a second click can't send the same amount again
       await refresh();
     } catch (e) {
       setNotice({ tone: "fail", text: `${label} didn't go through: ${(e as Error).message}` });
@@ -174,7 +175,7 @@ export function OwnerConsole() {
         <h2>Rules the agent must follow</h2>
         <p className="muted small" style={{ marginTop: "0.5rem" }}>The contract enforces these on every job the agent creates.</p>
         <div className="row2">
-          {f("maxPerJob", "Most it may pay per job (NEAR)", limits ? `At most ${yoctoToNear(limits.max_job_amount)}` : undefined)}
+          {f("maxPerJob", "Most it may pay per job (NEAR)", limits ? `At most ${yoctoToNear(limits.max_job_amount)}. Each job also costs about 0.024 NEAR for on-chain storage` : undefined)}
           {f("maxPerDay", "Most it may spend per day (NEAR)", "Refunds don't give it back until the next day")}
         </div>
         {f("maxOpenJobs", "Jobs running at once")}

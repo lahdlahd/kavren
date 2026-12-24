@@ -32,7 +32,8 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from kavren_api.chain import is_passed
+from kavren_api.chain import is_passed, job_fee
+from kavren_core.templates import get_template
 
 from .buyer import BuyerAgent, _out
 from .common import KEY_DIR
@@ -48,6 +49,11 @@ def _near(yocto: str | int) -> str:
     whole, frac = divmod(v, 10**24)
     f = f"{frac:024d}"[:4].rstrip("0")
     return f"{whole}.{f}" if f else str(whole)
+
+
+def _about(yocto: int) -> str:
+    """Rounded up to 3 decimals: an estimate of a cost should not look smaller than it is."""
+    return f"about {-(-yocto // 10**21) / 1000:g}"
 
 
 class BuyerTools:
@@ -104,7 +110,11 @@ class BuyerTools:
         d = self.a.decide(name, data)
         out = {"can_hire_now": d["action"] == "hire"}
         if d["action"] == "hire":
-            out.update(job_type=d["template_id"], price_near=_near(d["price_yocto"]),
+            fee = job_fee(self.a.owner_id, self.a.account_id, d["provider_id"], d["evaluator_id"], d["template_id"],
+                          get_template(d["template_id"]).build_spec().canonical().decode(), d["max_attempts"])
+            out.update(job_type=d["template_id"], price_near=_near(d["price_yocto"]), job_fee_near=_about(fee),
+                       total_from_budget_near=_about(int(d["price_yocto"]) + fee),
+                       job_fee_note="Pays for the job's on-chain storage. It is not refunded, even if the job is.",
                        provider=d["provider_id"], max_attempts=d["max_attempts"],
                        note="Nothing has been spent. Call kavren_hire with the same input to hire.")
         else:

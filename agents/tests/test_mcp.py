@@ -50,6 +50,8 @@ def test_quote_prices_without_spending(world):
     t = tools_for(world)
     q = t.quote(file_path=csv_file(world))
     assert q == {"can_hire_now": True, "job_type": "contacts-v1", "price_near": "0.24", "provider": PROVIDER,
+                 "job_fee_near": "about 0.024", "total_from_budget_near": "about 0.264",
+                 "job_fee_note": "Pays for the job's on-chain storage. It is not refunded, even if the job is.",
                  "max_attempts": 3, "note": "Nothing has been spent. Call kavren_hire with the same input to hire."}
     assert world["contract"].jobs == {}
 

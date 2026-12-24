@@ -30,8 +30,8 @@ export default function Home() {
         <h2>See it for yourself</h2>
         <p>
           Every <a href="/jobs/">job</a> has a proof page built straight from the contract in your browser. The{" "}
-          <a href="/attacks/">attack gallery</a> shows a dishonest provider trying 21 ways to cheat on testnet, and the
-          layer that stopped each one. Owners manage their agent&apos;s budget in the <a href="/owner/">owner console</a>,
+          <a href="/attacks/">attack gallery</a> shows a dishonest provider and an outsider trying to cheat KAVREN on
+          testnet, and the layer that stopped each attempt. Owners manage their agent&apos;s budget in the <a href="/owner/">owner console</a>,
           signing with their own wallet.
         </p>
       </section>

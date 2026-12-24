@@ -160,6 +160,21 @@ def test_a_bounced_refund_is_repeated(w):
     assert w["agent"].tick()[0]["action"] == "refunded"
 
 
+def test_the_quoted_job_fee_is_what_the_contract_charges(w):
+    """Found on testnet: the tools quoted the price only, and the agent couldn't explain the rest."""
+    from kavren_api.chain import job_fee
+    from kavren_core.templates import get_template
+    spec = get_template("contacts-v1").build_spec().canonical().decode()
+    fee = job_fee(OWNER, BUYER, PROVIDER, EVALUATOR, "contacts-v1", spec, 3)
+    charged = []
+    for name in ("a.csv", "b.csv"):
+        before = int(budget(w)["balance"])
+        assert drop(w, name)[0]["action"] == "hired"
+        charged.append(before - int(budget(w)["balance"]) - PRICE)
+    assert charged[1] == fee  # exact
+    assert 0 < charged[0] - fee < 10**21  # the provider's first job also creates its counter
+
+
 def test_the_provider_refuses_an_evaluator_it_does_not_know(w):
     c = w["contract"]
     c.send(OWNER, "update_policy", {"agent_id": BUYER, "policy": policy(evaluator_id=STRANGER)}, deposit=1)
@@ -282,5 +297,8 @@ def test_deletion_drill(w):
     get = lambda u: w["agent"].api.request("GET", u).status_code  # noqa: E731
     out = v1_drills.deletion(data, get, [jid], wait)
     assert out["result"] == "OK" and out["api_answers"] == {jid: 410}, out
+    # files counted before the restart still count, even if they're gone when the drill looks again
+    had = {"files": ["a", "b"], "backups": {"x": 2}}
+    assert v1_drills.deletion(data, get, [jid], wait, tries=1, before=had)["result"] == "OK"
     # and the check itself isn't a rubber stamp: with nothing to delete it says so
     assert v1_drills.deletion(data, get, [jid], wait, tries=1)["result"] == "PROBLEM"

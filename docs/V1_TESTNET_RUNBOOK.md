@@ -1,5 +1,7 @@
 # v1 on testnet: runbook
 
+**Run on 23–24 December 2026, except steps 24 and 25** (the emergency stop, which would end this hub as a demo). Results: [V1_LIVE_RUNS.md](V1_LIVE_RUNS.md).
+
 Everything here uses test tokens. The live site, `main` and the earlier contract are not touched: v1 runs from its own folder (`~/kavren-next`), with its own keys (`~/.kavren/v1`) and data (`~/.kavren-v1-testnet`).
 
 **PowerShell** = Windows PowerShell, the only place `near` runs. **WSL** = Ubuntu. Do one step at a time and check the result before the next.
@@ -25,7 +27,7 @@ Files in `Downloads`:
    ```
 5. **Create the hub's account** (3 NEAR):
    ```
-   near account create-account fund-myself v1.lahd-kavren.testnet '3 NEAR' autogenerate-new-keypair save-to-keychain sign-as lahd-kavren.testnet network-config testnet sign-with-keychain send
+   near account create-account fund-myself v1.lahd-kavren.testnet '3 NEAR' autogenerate-new-keypair --signature-scheme ed25519 save-to-keychain sign-as lahd-kavren.testnet network-config testnet sign-with-keychain send
    ```
 6. **Deploy and initialise the hub in one transaction:**
    ```
@@ -59,7 +61,7 @@ Files in `Downloads`:
 | 16 | Deadline refund | `BUYER_OWNER_ACCOUNT_ID=lahd-kavren.testnet .venv/bin/python scripts/deadline_refund_drill.py` | serve; provider stopped |
 | 17 | Silent evaluator refund | `.venv/bin/python scripts/v1_drills.py timeout` | `api-only` instead of serve; provider stopped |
 | 18 | Claude hires through MCP | see `AGENTS.md` | serve, provider |
-| 19 | File deletion | `.venv/bin/python scripts/v1_drills.py deletion` | `serve-delete-now` instead of serve; every job finished |
+| 19 | File deletion | `.venv/bin/python scripts/v1_drills.py deletion`, then `scripts/v1_testnet.sh serve-delete-now` when it says so | serve stopped; every job finished |
 
 The daily cap in step 10 may stop later tests. If one says "max_per_day reached", raise the cap in the owner console. The deletion test shortens the 7-day waiting time to zero: it shows that deletion works, not that 7 days have passed.
 

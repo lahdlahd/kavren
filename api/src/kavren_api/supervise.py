@@ -47,13 +47,13 @@ class Child:
 class Supervisor:
     def __init__(self, children: list[Child], clock: Callable[[], float] = time.time,
                  popen=subprocess.Popen, heartbeat_stale: float = HEARTBEAT_STALE,
-                 periodic: Optional[list[tuple[str, list[str], float]]] = None):
+                 periodic: Optional[list[tuple]] = None):
         self.children, self.clock, self.popen, self.stale = children, clock, popen, heartbeat_stale
         self.stopping = False
-        # (name, command, interval secs): one-shot jobs such as the daily backup; first run
-        # one interval after start-up, never two at once
-        self.periodic = [{"name": n, "cmd": c, "every": e, "next": clock() + e, "proc": None}
-                         for n, c, e in (periodic or [])]
+        # (name, command, interval secs[, secs until the first run]): one-shot jobs such as the daily
+        # backup; without the fourth value the first run is one interval after start-up. Never two at once
+        self.periodic = [{"name": p[0], "cmd": p[1], "every": p[2], "next": clock() + p[-1], "proc": None}
+                         for p in (periodic or [])]
 
     def _start(self, c: Child) -> None:
         log.info("starting %s: %s", c.name, " ".join(c.cmd))
@@ -132,11 +132,20 @@ def default_children() -> list[Child]:
     ]
 
 
+def first_backup_in(age: Optional[float], every: float) -> float:
+    """Secs from start-up to the first backup. Counting from start-up alone meant that a service
+    restarted at least once a day never made one."""
+    return 60.0 if age is None else max(60.0, every - age)
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     every = float(os.environ.get("BACKUP_INTERVAL_SECS", "86400"))
+    from . import backup
+    from .config import Settings
+    first = first_backup_in(backup.newest_age(backup.default_out(Settings.from_env())), every)
     sup = Supervisor(default_children(),
-                     periodic=[("backup", [sys.executable, "-m", "kavren_api.backup", "create"], every)])
+                     periodic=[("backup", [sys.executable, "-m", "kavren_api.backup", "create"], every, first)])
 
     def on_signal(signum, _frame):
         log.info("signal %s: stopping", signum)

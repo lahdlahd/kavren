@@ -113,6 +113,43 @@ def test_supervisor_runs_the_backup_daily_without_overlap():
     assert len(started) == 2
 
 
+def test_the_first_backup_comes_soon_even_if_the_service_restarts_often(env, tmp_path):
+    from kavren_api.supervise import first_backup_in
+    svc, chain, clock, c = env
+    out = tmp_path / "b"
+    assert backup.newest_age(out) is None
+    now = 1_800_000_000
+    backup.create(svc.settings, out, now=now - 5 * 3600)
+    assert backup.newest_age(out, now) == 5 * 3600
+    assert first_backup_in(None, 86400) == 60  # none yet: a minute after start-up
+    assert first_backup_in(5 * 3600, 86400) == 19 * 3600  # a restart doesn't push the next one back
+    assert first_backup_in(3 * 86400, 86400) == 60
+    started = []
+    sup = Supervisor([], clock=lambda: clock.t, popen=lambda cmd: started.append(cmd), periodic=[("backup", ["x"], 86400, 60)])
+    clock.t += 60
+    sup.step()
+    assert started == [["x"]]
+
+
+def test_zero_retention_does_not_break_the_clean_up(env, tmp_path):
+    """Found on testnet: with 0 days, the replacement backup pruned itself and the clean-up failed."""
+    from dataclasses import replace
+    svc, chain, clock, c = env
+    from kavren_api.worker import run_once
+    jid, draft, work, good = full_flow(env)
+    run_once(svc)
+    out = backup.default_out(svc.settings)
+    old = backup.create(svc.settings, out, now=1_700_000_000)
+    svc.settings = replace(svc.settings, file_retention_days=0)
+    clock.t += 60
+    assert f"job {jid}" in svc.apply_retention()
+    assert backup.drop_deleted(svc.settings) == [old]
+    left = list(out.glob("*.tar.gz"))
+    assert len(left) == 1
+    with tarfile.open(left[0]) as t:
+        assert not [n for n in t.getnames() if n.startswith("files/")]
+
+
 def test_a_backup_never_outlives_the_files_the_service_deleted(env, tmp_path):
     """Age-based pruning alone kept a file for up to twice the retention time."""
     svc, chain, clock, c = env
