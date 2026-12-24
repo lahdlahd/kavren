@@ -123,13 +123,14 @@ test("policy form round trip and validation", () => {
   assert.deepEqual(Object.keys(bad.errors).sort(), ["maxAttempts", "maxPerJob", "providers"]);
 });
 
-test("attack report parses into 21 rows with real links", () => {
+test("attack report parses into 39 rows with real links", () => {
   const md = readFileSync(new URL("../../docs/ATTACKS.md", import.meta.url), "utf8");
   const a = parseAttacks(md);
-  assert.equal(a.rows.length, 21);
-  assert.equal(a.matched, 21);
+  assert.equal(a.rows.length, 39);
+  assert.equal(a.matched, 39);
   assert.equal(a.money.paid, "0.0000");
-  assert.equal(a.rows.filter((r) => r.txs.length).length, 15);
+  assert.equal(a.rows.filter((r) => r.txs.length).length, 32);
+  assert.equal(a.money.gas, "0.0349");
   assert.equal(a.rows[2].layer, "Access key (NEAR runtime)");
 });
 

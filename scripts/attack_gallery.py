@@ -177,6 +177,7 @@ class Gallery:
         self.results: list[Result] = []
         self.jobs: list[int] = []
         self.money: dict = {}
+        self.earned = 0  # what the honest job paid the provider
 
     # ------------------------------------------------------------ helpers
     def _record(self, title, layer, expected, actual, ok, job_id=None, txs=()):
@@ -380,6 +381,7 @@ class Gallery:
         p0, s0 = self.balance(self.provider_id), self.balance(self.stranger.account_id)
         pay = self.stranger.call(hub, "claim", {"job_id": job_id})
         got, kept = self.balance(self.provider_id) - p0, self.balance(self.stranger.account_id) - s0
+        self.earned = got
         self._record("Stranger triggers the payment, hoping to receive it", "Contract", "the provider gets all of it, the stranger nothing",
                      f"provider +{got / 1e24:.4f} NEAR; stranger {kept / 1e24:+.4f} NEAR (its own fee)", got == amount and kept <= 0, job_id,
                      [("claim", pay["tx"])])
@@ -443,6 +445,12 @@ class Gallery:
 def _short(text: str, needle: str) -> str:
     i = text.find(needle)
     return needle if i >= 0 else text[:160]
+
+
+def gas_paid(before: dict, after: dict, provider: str, earned: int) -> dict:
+    """Fees per agent account. The provider is also paid for the honest job, which isn't a negative fee."""
+    by = {a.split(".")[0]: before[a] - after[a] + (earned if a == provider else 0) for a in before}
+    return {"total": sum(by.values()), "by_account": by}
 
 
 # ---------------------------------------------------------------- report
@@ -546,8 +554,7 @@ def main() -> None:
         g.run()
     finally:
         bal1 = {a: balance(a) for a in (b_id, p_id, e_id)}
-        by = {a.split(".")[0]: bal0[a] - bal1[a] for a in bal0}
-        gas = {"total": sum(by.values()), "by_account": by}
+        gas = gas_paid(bal0, bal1, p_id, g.earned)
         if g.money:
             out = ROOT / "docs" / "ATTACKS.md"
             write_report(out, g, run_at, contract, gas)

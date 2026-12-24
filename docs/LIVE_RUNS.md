@@ -1,5 +1,7 @@
 # Live runs on NEAR testnet
 
+These are the runs on the earlier contract. For v1, see [V1_LIVE_RUNS.md](V1_LIVE_RUNS.md).
+
 Real transactions, newest first. Every link opens on the public testnet explorer.
 
 ## Run 1: first autonomous agent-to-agent job (3 Nov 2026, 21:43–21:46 Lagos)
@@ -53,7 +55,7 @@ Real transactions, newest first. Every link opens on the public testnet explorer
 
 Because jobs 0, 3 and 4 came from the same file name, their receipts overwrote each other in the outbox. That has been fixed: outputs are now named `job<N>-<file>`.
 
-Jobs 5–8 were the attack gallery; see [ATTACKS.md](ATTACKS.md).
+Jobs 5–8 were the attack gallery; see [ATTACKS_ORIGINAL.md](ATTACKS_ORIGINAL.md).
 
 ## Run 2: the hosted evaluator (5 Nov 2026, job 9)
 

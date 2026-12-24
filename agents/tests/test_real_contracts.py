@@ -248,6 +248,9 @@ def test_the_full_gallery_with_a_stranger_and_a_passed_job(w, tmp_path):
     assert len(g.results) == 39 and sum("tranger" in r.title for r in g.results) == 13
     assert g.money["paid_to_provider"] == 0 and c.balance(PROVIDER) == before + PRICE  # the honest job only
     assert start - int(budget(w)["balance"]) < PRICE + NEAR // 10
+    # the live report once showed a negative gas bill: the provider's pay was counted as a refund of fees
+    gas = ag.gas_paid({BUYER: 100, PROVIDER: 100}, {BUYER: 97, PROVIDER: 95 + g.earned}, PROVIDER, g.earned)
+    assert g.earned == PRICE and gas["total"] == 8
     ag.write_report(tmp_path / "A.md", g, "now", CONTRACT, None)
     assert "39 of 39 outcomes matched" in (tmp_path / "A.md").read_text()
 

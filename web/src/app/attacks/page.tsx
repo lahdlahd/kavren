@@ -24,10 +24,11 @@ export default function AttacksPage() {
   }
   return (
     <>
-      <h1>A cheating provider against the live protocol</h1>
+      <h1>Trying to cheat the live protocol</h1>
       <p className="lede">
-        A script played a dishonest provider on NEAR testnet: bad files, forged calls, a replayed verdict.
-        Each attempt below really happened, and each outcome was checked automatically and read back from the chain.
+        A script played a dishonest provider and an outsider on NEAR testnet: bad files, forged calls, a replayed
+        verdict, faked messages between contracts. The list also shows the steps around them, such as opening and
+        refunding the jobs. Every outcome was checked automatically, and every transaction was read back from the chain.
       </p>
       <div className="score">
         <b>{report.matched}/{report.total}</b>
@@ -42,11 +43,11 @@ export default function AttacksPage() {
       </section>
 
       <section className="section">
-        <h2>Every attempt</h2>
+        <h2>Every check</h2>
         <p className="muted small">Run {report.generatedAt} against <span className="mono">{report.contractId}</span>{!sameContract && ", KAVREN's earlier contract. This gallery hasn't been re-run on the current one yet"}.</p>
         <div className="table-wrap">
           <table>
-            <thead><tr><th>#</th><th>Attempt</th><th>Stopped by</th><th>What happened</th><th>Proof</th></tr></thead>
+            <thead><tr><th>#</th><th>What was tried</th><th>Stopped by</th><th>What happened</th><th>Proof</th></tr></thead>
             <tbody>
               {report.rows.map((r) => (
                 <tr key={r.n}>
@@ -66,7 +67,7 @@ export default function AttacksPage() {
         <h2>What it cost</h2>
         <p>
           {report.money.escrowed} NEAR was escrowed and {report.money.refunded} NEAR refunded. The contract kept {report.money.kept} NEAR
-          for storing the two jobs, and the agents paid {report.money.gas} NEAR in gas. Testnet tokens only.
+          for storing the attack jobs, and the agents paid {report.money.gas} NEAR in gas. Testnet tokens only.
         </p>
       </section>
     </>

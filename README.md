@@ -76,6 +76,8 @@ Each attack is stopped at one of four layers, with different trust assumptions:
 | 15 | Replay an old verdict as PASS, signed with the real evaluator key | Verdicts are bound to the current submission (sequence number and hash); even the evaluator can't reuse one | Contract |
 | 16 | Submit after all attempts are used | The attempt limit is enforced | Contract |
 
+**On v1** the gallery has 39 checks: 33 attacks and 6 steps around them (opening and refunding jobs, one honest job). The new attacks come from an outsider with its own account, who calls the hub and the job accounts directly, and from trying to collect or refund a job that already passed. Results: [`docs/ATTACKS.md`](docs/ATTACKS.md). The run on the earlier contract is kept in [`docs/ATTACKS_ORIGINAL.md`](docs/ATTACKS_ORIGINAL.md).
+
 **How to run it (testnet):** keep the API and the evaluator worker running, stop the provider and buyer agents, then run `BUYER_OWNER_ACCOUNT_ID=lahd-kavren.testnet .venv/bin/python scripts/attack_gallery.py`. It uses about 0.5 NEAR of testnet budget while it runs (two jobs at about 0.24 NEAR each). All of it is refunded except the per-job storage the contract keeps, plus gas. The exact figures go in `docs/ATTACKS.md`.
 
 **Re-check the report yourself (no keys needed):** `.venv/bin/python scripts/verify_attacks.py` asks NEAR RPC for every linked transaction. It confirms each one was signed by the expected agent, went to the KAVREN contract, and either succeeded or failed with the exact contract message the report quotes.
